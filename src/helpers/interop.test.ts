@@ -4,7 +4,7 @@ import { installVitestSolidMatchers } from '@noeldemartin/solid-utils/vitest';
 import { FakeResponse, FakeServer } from '@noeldemartin/testing';
 import { beforeAll, describe, expect, it } from 'vite-plus/test';
 
-import { findOrCreatePreferencesFile } from './interop';
+import { findOrCreatePreferencesFile, createWritablePrivateProfile } from './interop';
 
 describe('Interop helpers', () => {
     const storageUrl = 'https://alice.example.com/';
@@ -17,6 +17,7 @@ describe('Interop helpers', () => {
             shallow: false,
             storageUrls: [storageUrl],
             writableProfileUrl: profileUrl,
+            writablePrivateProfileUrl: null,
             cloakedDocumentUrls: [],
             publicTypeIndexUrls: [],
             privateTypeIndexUrls: [],
@@ -113,5 +114,51 @@ describe('Interop helpers', () => {
 
         // Assert
         expect(url).toEqual(preferencesFileUrl);
+    });
+
+    it('creates private profiles linked from the preferences file', async () => {
+        // Arrange
+        const preferencesFileUrl = `${storageUrl}settings/preferences`;
+        const privateProfileUrl = `${storageUrl}settings/privateProfile`;
+
+        respondTo('PUT', privateProfileUrl, FakeResponse.created());
+        respondTo('PATCH', preferencesFileUrl);
+
+        // Act
+        const url = await createWritablePrivateProfile(user({ preferencesFileUrl }), { fetch: FakeServer.fetch });
+
+        // Assert
+        expect(url).toEqual(privateProfileUrl);
+        expect(FakeServer.getRequest('PUT', privateProfileUrl)?.body).toEqualTurtle(`
+            <> a <http://xmlns.com/foaf/0.1/PersonalProfileDocument> ;
+                <http://xmlns.com/foaf/0.1/primaryTopic> <${webId}> .
+        `);
+        expect(FakeServer.getRequest('PATCH', preferencesFileUrl)?.body).toEqualSparql(`
+            INSERT DATA { <${webId}> <http://www.w3.org/2000/01/rdf-schema#seeAlso> <${privateProfileUrl}> . }
+        `);
+        expect(FakeServer.getRequests('PATCH', profileUrl)).toHaveLength(0);
+    });
+
+    it('creates the preferences file before a private profile when there is none', async () => {
+        // Arrange
+        const preferencesFileUrl = `${storageUrl}settings/preferences`;
+        const privateProfileUrl = `${storageUrl}settings/privateProfile`;
+
+        respondTo('PUT', preferencesFileUrl, FakeResponse.created());
+        respondTo('PATCH', profileUrl);
+        respondTo('PUT', privateProfileUrl, FakeResponse.created());
+        respondTo('PATCH', preferencesFileUrl);
+
+        // Act
+        const url = await createWritablePrivateProfile(user(), { fetch: FakeServer.fetch });
+
+        // Assert
+        expect(url).toEqual(privateProfileUrl);
+        expect(FakeServer.getRequest('PATCH', profileUrl)?.body).toEqualSparql(`
+            INSERT DATA { <#me> <http://www.w3.org/ns/pim/space#preferencesFile> <${preferencesFileUrl}> . }
+        `);
+        expect(FakeServer.getRequest('PATCH', preferencesFileUrl)?.body).toEqualSparql(`
+            INSERT DATA { <${webId}> <http://www.w3.org/2000/01/rdf-schema#seeAlso> <${privateProfileUrl}> . }
+        `);
     });
 });

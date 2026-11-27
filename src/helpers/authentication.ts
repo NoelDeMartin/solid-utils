@@ -25,6 +25,7 @@ async function fetchExtendedUserProfile(
     store: SolidStore;
     cloakedDocumentUrls: string[];
     writableProfileUrl: string | null;
+    writablePrivateProfileUrl: string | null;
     preferencesFileUrl?: string;
 }> {
     const store = new SolidStore(webIdDocument.getQuads());
@@ -88,6 +89,20 @@ async function fetchExtendedUserProfile(
         pendingUrls = linkedUrls;
     }
 
+    // Extended profiles linked from the preferences file are private: only the owner can read that file.
+    const privateProfileUrls = arrayUnique(preferencesFileUrls).flatMap((url) => {
+        const document = documents[url];
+
+        return typeof document === 'object'
+            ? document
+                  .statements(webId, 'rdfs:seeAlso')
+                  .filter((quad) => quad.object.termType === 'NamedNode')
+                  .map((quad) => quad.object.value)
+            : [];
+    });
+
+    const uniquePrivateProfileUrls = arrayUnique(privateProfileUrls);
+
     return {
         store,
         preferencesFileUrl: preferencesFileUrls[0],
@@ -102,6 +117,12 @@ async function fetchExtendedUserProfile(
                       profileDocumentUrls.has(document.url) &&
                       document.isUserWritable(),
               )?.url ?? null),
+        writablePrivateProfileUrl:
+            uniquePrivateProfileUrls.find((url) => {
+                const document = documents[url];
+
+                return typeof document === 'object' && document.isUserWritable();
+            }) ?? null,
     };
 }
 
@@ -122,12 +143,8 @@ async function fetchUserProfile(webId: string, options: FetchUserProfileOptions 
         throw new Error(`${webId} is not a valid webId.`);
     }
 
-    const { store, writableProfileUrl, cloakedDocumentUrls, preferencesFileUrl } = await fetchExtendedUserProfile(
-        webId,
-        document,
-        shallow ? 0 : (options.maxDepth ?? 3),
-        requestOptions,
-    );
+    const { store, writableProfileUrl, writablePrivateProfileUrl, cloakedDocumentUrls, preferencesFileUrl } =
+        await fetchExtendedUserProfile(webId, document, shallow ? 0 : (options.maxDepth ?? 3), requestOptions);
     const storageUrls = store
         .statements(webId, 'pim:storage')
         .map((storage) => urlResolve(documentUrl, storage.object.value));
@@ -147,6 +164,7 @@ async function fetchUserProfile(webId: string, options: FetchUserProfileOptions 
         shallow,
         cloakedDocumentUrls,
         writableProfileUrl,
+        writablePrivateProfileUrl,
         storageUrls: arrayUnique(storageUrls),
         publicTypeIndexUrls: getTypeIndexUrls('solid:publicTypeIndex'),
         privateTypeIndexUrls: getTypeIndexUrls('solid:privateTypeIndex'),
@@ -181,6 +199,7 @@ async function discoverStorageUrl(
 export interface SolidUserProfileBase {
     webId: string;
     writableProfileUrl: string | null;
+    writablePrivateProfileUrl: string | null;
     cloakedDocumentUrls: string[];
     name?: string;
     avatarUrl?: string;

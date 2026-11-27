@@ -63,3 +63,23 @@ export async function findOrCreatePreferencesFile(
 
     return preferencesFileUrl;
 }
+
+export async function createWritablePrivateProfile(
+    user: CompleteSolidUserProfile,
+    options: FetchOptions = {},
+): Promise<string> {
+    const preferencesFileUrl = await findOrCreatePreferencesFile(user, options);
+    const privateProfileUrl = await mintSettingsDocumentUrl(user, 'privateProfile', options);
+
+    await createSolidDocument(
+        privateProfileUrl,
+        `
+            <> a <http://xmlns.com/foaf/0.1/PersonalProfileDocument> ;
+                <http://xmlns.com/foaf/0.1/primaryTopic> <${user.webId}> .
+        `,
+        options,
+    );
+    await linkFromDocument(preferencesFileUrl, user.webId, 'rdfs:seeAlso', privateProfileUrl, options);
+
+    return privateProfileUrl;
+}

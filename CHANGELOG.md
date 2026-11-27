@@ -4,6 +4,13 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+### Added
+
+- `writablePrivateProfileUrl` in user profiles: the first private profile the user can edit (an extended profile linked with `rdfs:seeAlso` from the private preferences file); `null` when there is none, like `writableProfileUrl`.
+- `createWritablePrivateProfile` helper: creates a private profile in the user's settings and links it from the preferences file (creating the preferences file first when missing).
+
 ## [v0.6.1](https://github.com/NoelDeMartin/solid-utils/releases/tag/v0.6.1) - 2025-05-24
 
 ### Added

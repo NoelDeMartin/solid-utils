@@ -109,6 +109,7 @@ describe('Authentication helpers', () => {
             privateTypeIndexUrls: ['https://alice.solidcommunity.net/settings/privateTypeIndex.ttl'],
             publicTypeIndexUrls: ['https://alice.solidcommunity.net/settings/publicTypeIndex.ttl'],
             writableProfileUrl: 'https://alice.solidcommunity.net/profile/card',
+            writablePrivateProfileUrl: null,
         });
     });
 
@@ -154,6 +155,7 @@ describe('Authentication helpers', () => {
             publicTypeIndexUrls: [],
             privateTypeIndexUrls: [],
             writableProfileUrl: null,
+            writablePrivateProfileUrl: null,
         });
     });
 
@@ -215,6 +217,7 @@ describe('Authentication helpers', () => {
             publicTypeIndexUrls: [],
             privateTypeIndexUrls: [],
             writableProfileUrl: 'https://storage.inrupt.com/storage-hash/extendedProfile',
+            writablePrivateProfileUrl: null,
         });
     });
 
@@ -262,6 +265,7 @@ describe('Authentication helpers', () => {
             publicTypeIndexUrls: [],
             privateTypeIndexUrls: [],
             writableProfileUrl: null,
+            writablePrivateProfileUrl: null,
         });
     });
 
@@ -305,6 +309,7 @@ describe('Authentication helpers', () => {
             publicTypeIndexUrls: [],
             privateTypeIndexUrls: [],
             writableProfileUrl: null,
+            writablePrivateProfileUrl: null,
         });
     });
 
@@ -345,6 +350,72 @@ describe('Authentication helpers', () => {
         expect(profile.preferencesFileUrl).toEqual('https://pod.example.com/settings/prefs.ttl');
         expect(profile.privateTypeIndexUrls).toEqual(['https://pod.example.com/settings/privateTypeIndex.ttl']);
         expect(profile.cloakedDocumentUrls).toEqual([]);
+    });
+
+    it('reads private profiles linked from the preferences file', async () => {
+        // Arrange
+        const webId = 'https://pod.example.com/profile/card#me';
+        let store: SolidStore | null = null;
+
+        respondWithProfile(webId, `<#me> pim:preferencesFile </settings/preferences> .`);
+        respondWithDocument(
+            'https://pod.example.com/settings/preferences',
+            `<${webId}> rdfs:seeAlso </settings/privateProfile> .`,
+        );
+        respondWithDocument(
+            'https://pod.example.com/settings/privateProfile',
+            `<${webId}> foaf:mbox <mailto:alice@example.com> .`,
+        );
+
+        // Act
+        const profile = await fetchLoginUserProfile(webId, {
+            fetch: FakeServer.fetch,
+            required: true,
+            onLoaded: (loadedStore) => (store = loadedStore),
+        });
+
+        // Assert
+        expect(profile.writablePrivateProfileUrl).toBeNull();
+        expect(store!.statement(webId, 'foaf:mbox')?.object.value).toEqual('mailto:alice@example.com');
+    });
+
+    it('reads which private profile the user can edit', async () => {
+        // Arrange
+        const webId = 'https://pod.example.com/profile/card#me';
+
+        respondWithProfile(webId, `<#me> pim:preferencesFile </settings/preferences> .`);
+        respondWithDocument(
+            'https://pod.example.com/settings/preferences',
+            `<${webId}> rdfs:seeAlso <https://agency.example.com/alice/profile>, </settings/privateProfile> .`,
+        );
+        respondWithDocument('https://agency.example.com/alice/profile', `<${webId}> foaf:name "Alice" .`, {
+            'WAC-Allow': 'user="read"',
+        });
+        respondWithDocument('https://pod.example.com/settings/privateProfile', `<${webId}> foaf:name "Alice" .`, {
+            'WAC-Allow': 'user="read write append"',
+        });
+
+        // Act
+        const profile = await fetchLoginUserProfile(webId, { fetch: FakeServer.fetch, required: true });
+
+        // Assert
+        expect(profile.writablePrivateProfileUrl).toEqual('https://pod.example.com/settings/privateProfile');
+    });
+
+    it('does not read extended profiles linked from the WebID document as private', async () => {
+        // Arrange
+        const webId = 'https://pod.example.com/profile/card#me';
+
+        respondWithProfile(webId, `<#me> rdfs:seeAlso </profile/extended> .`);
+        respondWithDocument('https://pod.example.com/profile/extended', `<${webId}> foaf:name "Alice" .`, {
+            'WAC-Allow': 'user="read write append"',
+        });
+
+        // Act
+        const profile = await fetchLoginUserProfile(webId, { fetch: FakeServer.fetch, required: true });
+
+        // Assert
+        expect(profile.writablePrivateProfileUrl).toBeNull();
     });
 
     it('reads profiles with cloaked preferences files', async () => {
@@ -459,6 +530,7 @@ describe('Authentication helpers', () => {
             publicTypeIndexUrls: [],
             privateTypeIndexUrls: [],
             writableProfileUrl: null,
+            writablePrivateProfileUrl: null,
         });
     });
 
