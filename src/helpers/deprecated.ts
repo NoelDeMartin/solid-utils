@@ -11,7 +11,7 @@ import type { Fetch } from '@noeldemartin/solid-utils/helpers/io';
 type TypeIndexType = 'public' | 'private';
 
 async function createTypeIndex(user: CompleteSolidUserProfile, type: TypeIndexType, fetch?: Fetch) {
-    if (user.writableProfileUrl === null) {
+    if (!user.writableProfileUrl) {
         throw new Error("Can't create type index without a writable profile document");
     }
 

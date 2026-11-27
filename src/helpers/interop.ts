@@ -40,7 +40,7 @@ export async function findOrCreatePreferencesFile(
         return user.preferencesFileUrl;
     }
 
-    if (user.writableProfileUrl === null) {
+    if (!user.writableProfileUrl) {
         throw new Error("Can't create preferences file without a writable profile document");
     }
 
@@ -62,4 +62,28 @@ export async function findOrCreatePreferencesFile(
     await linkFromDocument(user.writableProfileUrl, user.webId, 'pim:preferencesFile', preferencesFileUrl, options);
 
     return preferencesFileUrl;
+}
+
+export async function findOrCreatePrivateProfile(
+    user: CompleteSolidUserProfile,
+    options: FetchOptions = {},
+): Promise<string> {
+    if (user.writablePrivateProfileUrl) {
+        return user.writablePrivateProfileUrl;
+    }
+
+    const preferencesFileUrl = await findOrCreatePreferencesFile(user, options);
+    const privateProfileUrl = await mintSettingsDocumentUrl(user, 'privateProfile', options);
+
+    await createSolidDocument(
+        privateProfileUrl,
+        `
+            <> a <http://xmlns.com/foaf/0.1/PersonalProfileDocument> ;
+                <http://xmlns.com/foaf/0.1/primaryTopic> <${user.webId}> .
+        `,
+        options,
+    );
+    await linkFromDocument(preferencesFileUrl, user.webId, 'rdfs:seeAlso', privateProfileUrl, options);
+
+    return privateProfileUrl;
 }

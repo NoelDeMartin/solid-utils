@@ -1,3 +1,4 @@
+import type { Nullable } from '@noeldemartin/utils';
 import {
     arrayUnique,
     fail,
@@ -16,6 +17,166 @@ import SolidStore from '../models/SolidStore';
 import { fetchSolidDocument } from './io';
 import type { FetchOptions, FetchSolidDocumentOptions } from './io';
 
+type ProfileDocument = SolidDocument | 'unauthorized' | 'failed';
+
+interface ProfileDocumentLinks {
+    linkedUrls: string[];
+    profileDocumentUrls: string[];
+    preferencesFileUrls: string[];
+}
+
+interface CrawledProfileDocuments {
+    documents: Record<string, ProfileDocument>;
+    profileDocumentUrls: Set<string>;
+    preferencesFileUrls: string[];
+}
+
+function isLoaded(document: ProfileDocument | undefined): document is SolidDocument {
+    return typeof document === 'object';
+}
+
+function isUserWritable(document: ProfileDocument | undefined): boolean {
+    return isLoaded(document) && document.isUserWritable();
+}
+
+function getLinkedObjectUrls(document: SolidDocument, webId: string, predicate: string): string[] {
+    return document
+        .statements(webId, predicate)
+        .filter((quad) => quad.object.termType === 'NamedNode')
+        .map((quad) => urlClean(quad.object.value, { fragment: false }));
+}
+
+function getPrimaryTopicSubjectUrls(document: SolidDocument, webId: string): string[] {
+    return document
+        .statements(undefined, 'foaf:primaryTopic', webId)
+        .filter((quad) => quad.subject.termType === 'NamedNode')
+        .map((quad) => urlClean(quad.subject.value, { fragment: false }));
+}
+
+function getProfileDocumentLinks(document: SolidDocument, webId: string): ProfileDocumentLinks {
+    const seeAlsoUrls = getLinkedObjectUrls(document, webId, 'rdfs:seeAlso');
+    const isPrimaryTopicOfUrls = getLinkedObjectUrls(document, webId, 'foaf:isPrimaryTopicOf');
+    const preferencesFileUrls = getLinkedObjectUrls(document, webId, 'pim:preferencesFile');
+    const primaryTopicSubjectUrls = getPrimaryTopicSubjectUrls(document, webId);
+
+    return {
+        linkedUrls: [...seeAlsoUrls, ...isPrimaryTopicOfUrls, ...preferencesFileUrls, ...primaryTopicSubjectUrls],
+        profileDocumentUrls: [...isPrimaryTopicOfUrls, ...primaryTopicSubjectUrls],
+        preferencesFileUrls,
+    };
+}
+
+async function fetchProfileDocument(url: string, options?: FetchSolidDocumentOptions): Promise<ProfileDocument> {
+    try {
+        return await fetchSolidDocument(url, options);
+    } catch (error) {
+        if (error instanceof Unauthorized) {
+            return 'unauthorized';
+        }
+
+        // oxlint-disable-next-line no-console
+        console.warn(`Could not read profile document at ${url}`, error);
+
+        return 'failed';
+    }
+}
+
+async function crawlProfileDocuments(
+    webId: string,
+    webIdDocument: SolidDocument,
+    maxDepth: number,
+    options?: FetchSolidDocumentOptions,
+): Promise<CrawledProfileDocuments> {
+    const crawled: CrawledProfileDocuments = {
+        documents: { [webIdDocument.url]: webIdDocument },
+        profileDocumentUrls: new Set([webIdDocument.url]),
+        preferencesFileUrls: [],
+    };
+    const followLinks = (document: SolidDocument): string[] => {
+        const links = getProfileDocumentLinks(document, webId);
+
+        links.profileDocumentUrls.forEach((url) => crawled.profileDocumentUrls.add(url));
+        crawled.preferencesFileUrls.push(...links.preferencesFileUrls);
+
+        return links.linkedUrls;
+    };
+
+    let pendingUrls = followLinks(webIdDocument);
+
+    for (let depth = 1; depth <= maxDepth && pendingUrls.length > 0; depth++) {
+        const linkedUrls: string[] = [];
+
+        for (const url of arrayUnique(pendingUrls)) {
+            if (url in crawled.documents) {
+                continue;
+            }
+
+            const document = await fetchProfileDocument(url, options);
+
+            crawled.documents[url] = document;
+
+            if (isLoaded(document)) {
+                linkedUrls.push(...followLinks(document));
+            }
+        }
+
+        pendingUrls = linkedUrls;
+    }
+
+    return crawled;
+}
+
+function mergeProfileDocuments(documents: Record<string, ProfileDocument>): SolidStore {
+    const store = new SolidStore();
+
+    Object.values(documents)
+        .filter(isLoaded)
+        .forEach((document) => store.addQuads(document.getQuads()));
+
+    return store;
+}
+
+function getCloakedDocumentUrls(documents: Record<string, ProfileDocument>): string[] {
+    return Object.entries(documents)
+        .filter(([_, document]) => document === 'unauthorized')
+        .map(([url]) => url);
+}
+
+function getPrivateDocumentUrls(webId: string, crawled: CrawledProfileDocuments): string[] {
+    const preferencesFiles = arrayUnique(crawled.preferencesFileUrls)
+        .map((url) => crawled.documents[url])
+        .filter(isLoaded);
+
+    return arrayUnique(
+        preferencesFiles.flatMap((preferencesFile) => getLinkedObjectUrls(preferencesFile, webId, 'rdfs:seeAlso')),
+    );
+}
+
+function findWritableProfileUrl(
+    webIdDocument: SolidDocument,
+    crawled: CrawledProfileDocuments,
+    privateDocumentUrls: string[],
+): string | null {
+    if (webIdDocument.isUserWritable()) {
+        return webIdDocument.url;
+    }
+
+    const isPublicProfile = (url: string) => crawled.profileDocumentUrls.has(url) && !privateDocumentUrls.includes(url);
+
+    return (
+        Object.keys(crawled.documents).find((url) => isPublicProfile(url) && isUserWritable(crawled.documents[url])) ??
+        null
+    );
+}
+
+function isWritablePersonalProfile(document: ProfileDocument | undefined): boolean {
+    return isLoaded(document) && document.isUserWritable() && document.isPersonalProfile();
+}
+
+function findWritablePrivateProfileUrl(crawled: CrawledProfileDocuments, privateDocumentUrls: string[]): string | null {
+    return privateDocumentUrls.find((url) => isWritablePersonalProfile(crawled.documents[url])) ?? null;
+}
+
 async function fetchExtendedUserProfile(
     webId: string,
     webIdDocument: SolidDocument,
@@ -25,83 +186,18 @@ async function fetchExtendedUserProfile(
     store: SolidStore;
     cloakedDocumentUrls: string[];
     writableProfileUrl: string | null;
+    writablePrivateProfileUrl: string | null;
     preferencesFileUrl?: string;
 }> {
-    const store = new SolidStore(webIdDocument.getQuads());
-    const documents: Record<string, SolidDocument | 'unauthorized' | 'failed'> = {
-        [webIdDocument.url]: webIdDocument,
-    };
-    const preferencesFileUrls: string[] = [];
-    const profileDocumentUrls = new Set([webIdDocument.url]);
-    const getLinkedDocumentUrls = (document: SolidDocument): string[] => {
-        const getObjectUrls = (predicate: string) =>
-            document
-                .statements(webId, predicate)
-                .filter((quad) => quad.object.termType === 'NamedNode')
-                .map((quad) => urlClean(quad.object.value, { fragment: false }));
-
-        const reversePrimaryTopicUrls = document
-            .statements(undefined, 'foaf:primaryTopic', webId)
-            .filter((quad) => quad.subject.termType === 'NamedNode')
-            .map((quad) => urlClean(quad.subject.value, { fragment: false }));
-        const isPrimaryTopicOfUrls = getObjectUrls('foaf:isPrimaryTopicOf');
-        const seeAlsoUrls = getObjectUrls('rdfs:seeAlso');
-        const documentPreferencesFileUrls = getObjectUrls('pim:preferencesFile');
-
-        isPrimaryTopicOfUrls.forEach((url) => profileDocumentUrls.add(url));
-        reversePrimaryTopicUrls.forEach((url) => profileDocumentUrls.add(url));
-        preferencesFileUrls.push(...documentPreferencesFileUrls);
-
-        return [...seeAlsoUrls, ...isPrimaryTopicOfUrls, ...documentPreferencesFileUrls, ...reversePrimaryTopicUrls];
-    };
-
-    let pendingUrls = getLinkedDocumentUrls(webIdDocument);
-
-    for (let depth = 1; depth <= maxDepth && pendingUrls.length > 0; depth++) {
-        const linkedUrls: string[] = [];
-
-        for (const url of arrayUnique(pendingUrls)) {
-            if (url in documents) {
-                continue;
-            }
-
-            try {
-                const document = await fetchSolidDocument(url, options);
-
-                documents[url] = document;
-                store.addQuads(document.getQuads());
-                linkedUrls.push(...getLinkedDocumentUrls(document));
-            } catch (error) {
-                if (error instanceof Unauthorized) {
-                    documents[url] = 'unauthorized';
-
-                    continue;
-                }
-
-                // oxlint-disable-next-line no-console
-                console.warn(`Could not read profile document at ${url}`, error);
-
-                documents[url] = 'failed';
-            }
-        }
-
-        pendingUrls = linkedUrls;
-    }
+    const crawled = await crawlProfileDocuments(webId, webIdDocument, maxDepth, options);
+    const privateDocumentUrls = getPrivateDocumentUrls(webId, crawled);
 
     return {
-        store,
-        preferencesFileUrl: preferencesFileUrls[0],
-        cloakedDocumentUrls: Object.entries(documents)
-            .filter(([_, document]) => document === 'unauthorized')
-            .map(([url]) => url),
-        writableProfileUrl: webIdDocument.isUserWritable()
-            ? webIdDocument.url
-            : (Object.values(documents).find(
-                  (document): document is SolidDocument =>
-                      typeof document === 'object' &&
-                      profileDocumentUrls.has(document.url) &&
-                      document.isUserWritable(),
-              )?.url ?? null),
+        store: mergeProfileDocuments(crawled.documents),
+        preferencesFileUrl: crawled.preferencesFileUrls[0],
+        cloakedDocumentUrls: getCloakedDocumentUrls(crawled.documents),
+        writableProfileUrl: findWritableProfileUrl(webIdDocument, crawled, privateDocumentUrls),
+        writablePrivateProfileUrl: findWritablePrivateProfileUrl(crawled, privateDocumentUrls),
     };
 }
 
@@ -122,12 +218,8 @@ async function fetchUserProfile(webId: string, options: FetchUserProfileOptions 
         throw new Error(`${webId} is not a valid webId.`);
     }
 
-    const { store, writableProfileUrl, cloakedDocumentUrls, preferencesFileUrl } = await fetchExtendedUserProfile(
-        webId,
-        document,
-        shallow ? 0 : (options.maxDepth ?? 3),
-        requestOptions,
-    );
+    const { store, writableProfileUrl, writablePrivateProfileUrl, cloakedDocumentUrls, preferencesFileUrl } =
+        await fetchExtendedUserProfile(webId, document, shallow ? 0 : (options.maxDepth ?? 3), requestOptions);
     const storageUrls = store
         .statements(webId, 'pim:storage')
         .map((storage) => urlResolve(documentUrl, storage.object.value));
@@ -147,6 +239,7 @@ async function fetchUserProfile(webId: string, options: FetchUserProfileOptions 
         shallow,
         cloakedDocumentUrls,
         writableProfileUrl,
+        writablePrivateProfileUrl,
         storageUrls: arrayUnique(storageUrls),
         publicTypeIndexUrls: getTypeIndexUrls('solid:publicTypeIndex'),
         privateTypeIndexUrls: getTypeIndexUrls('solid:privateTypeIndex'),
@@ -180,7 +273,8 @@ async function discoverStorageUrl(
 
 export interface SolidUserProfileBase {
     webId: string;
-    writableProfileUrl: string | null;
+    writableProfileUrl?: Nullable<string>;
+    writablePrivateProfileUrl?: Nullable<string>;
     cloakedDocumentUrls: string[];
     name?: string;
     avatarUrl?: string;
