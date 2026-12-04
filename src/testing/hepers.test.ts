@@ -249,8 +249,51 @@ describe('Testing helpers', () => {
         const actual = `
             @prefix schema: <https://schema.org/> .
 
+            <#ramen-step-1-metadata> schema:object <#ramen-step-1> .
+            <#ramen-step-1-operation-1> schema:object <#ramen-step-1> .
+        `;
+
+        // Act
+        const result = turtleEquals(expected, actual);
+
+        // Assert
+        expect(result.success).toBe(true);
+    });
+
+    it('rejects inconsistent aliases', () => {
+        // Arrange
+        const expected = `
+            @prefix schema: <https://schema.org/> .
+
+            <#[[instruction-1][.*]]-operation-[[operation-1][.*]]> schema:object <#[[instruction-1][.*]]> .
+            <#[[instruction-1][.*]]-metadata> schema:object <#[[instruction-1][.*]]> .
+        `;
+        const actual = `
+            @prefix schema: <https://schema.org/> .
+
             <#ramen-step-1-metadata> schema:object <#ramen> .
             <#ramen-step-1-operation-1> schema:object <#ramen> .
+        `;
+
+        // Act
+        const result = turtleEquals(expected, actual);
+
+        // Assert
+        expect(result.success).toBe(false);
+    });
+
+    it('mixes aliased and unaliased patterns in the same value', () => {
+        // Arrange
+        const expected = `
+            @prefix schema: <https://schema.org/> .
+
+            <#[[.*]]-operation-[[operation][%uuid%]]> schema:object <#[[operation][%uuid%]]> .
+        `;
+        const actual = `
+            @prefix schema: <https://schema.org/> .
+
+            <#ramen-operation-20421db7-0c7d-419c-b27e-2c9b3cc026b3>
+                schema:object <#20421db7-0c7d-419c-b27e-2c9b3cc026b3> .
         `;
 
         // Act
@@ -282,8 +325,7 @@ describe('Testing helpers', () => {
         expect(result.success).toBe(true);
     });
 
-    // TODO
-    it.skip('aliases match regex patterns', () => {
+    it('aliases match regex patterns', () => {
         // Arrange
         const expected = `
             @prefix schema: <https://schema.org/> .
@@ -323,5 +365,143 @@ describe('Testing helpers', () => {
 
         // Assert
         expect(result.success).toBe(false);
+    });
+
+    it('matches aliases regardless of triple order', () => {
+        // Arrange
+        const expected = `
+            @prefix schema: <https://schema.org/> .
+
+            <#ramen>
+                a schema:Recipe ;
+                schema:name "Ramen" ;
+                schema:recipeInstructions <#[[step-1][.*]]>, <#[[step-2][.*]]> .
+
+            <#[[step-1][.*]]>
+                a schema:HowToStep ;
+                schema:text "Boil the noodles" .
+
+            <#[[step-2][.*]]>
+                a schema:HowToStep ;
+                schema:text "Dip them into the broth" .
+        `;
+        const actual = `
+            @prefix schema: <https://schema.org/> .
+
+            <#ramen-step-2>
+                a schema:HowToStep ;
+                schema:text "Dip them into the broth" .
+
+            <#ramen-step-1>
+                a schema:HowToStep ;
+                schema:text "Boil the noodles" .
+
+            <#ramen>
+                a schema:Recipe ;
+                schema:name "Ramen" ;
+                schema:recipeInstructions <#ramen-step-2>, <#ramen-step-1> .
+        `;
+
+        // Act
+        const result = turtleEquals(expected, actual);
+
+        // Assert
+        expect(result.success).toBe(true);
+    });
+
+    it('matches competing patterns', () => {
+        // Arrange
+        const expected = `
+            @prefix schema: <https://schema.org/> .
+
+            <#[[.*]]> schema:name "Ramen" .
+            <#[[%uuid%]]> schema:name "Ramen" .
+        `;
+        const actual = `
+            @prefix schema: <https://schema.org/> .
+
+            <#20421db7-0c7d-419c-b27e-2c9b3cc026b3> schema:name "Ramen" .
+            <#ramen> schema:name "Ramen" .
+        `;
+
+        // Act
+        const result = turtleEquals(expected, actual);
+
+        // Assert
+        expect(result.success).toBe(true);
+    });
+
+    it('shares aliases across sparql operations', () => {
+        // Arrange
+        const expected = `
+            INSERT DATA { <#[[step][.*]]> a <https://schema.org/HowToStep> . } ;
+            DELETE DATA { <#[[step][.*]]> <https://schema.org/text> "Boil the noodles" . }
+        `;
+        const matching = `
+            INSERT DATA { <#ramen-step-1> a <https://schema.org/HowToStep> . } ;
+            DELETE DATA { <#ramen-step-1> <https://schema.org/text> "Boil the noodles" . }
+        `;
+        const mismatching = `
+            INSERT DATA { <#ramen-step-1> a <https://schema.org/HowToStep> . } ;
+            DELETE DATA { <#ramen-step-2> <https://schema.org/text> "Boil the noodles" . }
+        `;
+
+        // Act
+        const matchingResult = sparqlEquals(expected, matching);
+        const mismatchingResult = sparqlEquals(expected, mismatching);
+
+        // Assert
+        expect(matchingResult.success).toBe(true);
+        expect(mismatchingResult.success).toBe(false);
+    });
+
+    it('fails fast with interchangeable patterns', () => {
+        // Arrange
+        const steps = Array.from({ length: 20 }, (_, index) => index);
+        const uuids = steps.map(() => crypto.randomUUID());
+        const expected = `
+            @prefix schema: <https://schema.org/> .
+
+            ${steps.map(() => '<#[[%uuid%]]> a schema:HowToStep .').join('\n')}
+            ${steps.map((step) => `<#[[step-${step}][%uuid%]]> schema:position ${step} .`).join('\n')}
+            <#[[step-0][%uuid%]]> schema:name "Boil the noodles" .
+        `;
+        const actual = `
+            @prefix schema: <https://schema.org/> .
+
+            ${steps.map(() => `<#${crypto.randomUUID()}> a schema:HowToStep .`).join('\n')}
+            ${steps.map((step) => `<#${uuids[step]}> schema:position ${step} .`).join('\n')}
+            <#${uuids[1]}> schema:name "Boil the noodles" .
+        `;
+
+        // Act
+        const result = turtleEquals(expected, actual);
+
+        // Assert
+        expect(result.success).toBe(false);
+        expect(result.message).toContain('"Boil the noodles"');
+    });
+
+    it('matches large graphs', () => {
+        // Arrange
+        const steps = Array.from({ length: 6000 }, (_, index) => index);
+        const expected = `
+            @prefix schema: <https://schema.org/> .
+
+            ${steps.map((step) => `<#[[step-${step}][.*]]> schema:position ${step} .`).join('\n')}
+            ${steps.map((step) => `<#[[step-${step}][.*]]> schema:text "Step ${step}" .`).join('\n')}
+        `;
+        const actual = `
+            @prefix schema: <https://schema.org/> .
+
+            ${steps.map((step) => `<#step-${step}> schema:position ${step} .`).join('\n')}
+            ${steps.map((step) => `<#step-${step}> schema:text "Step ${step}" .`).join('\n')}
+        `;
+
+        // Act
+        const result = turtleEquals(expected, actual);
+
+        // Assert
+        expect(result.success).toBe(true);
     });
 });

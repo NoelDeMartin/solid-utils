@@ -6,44 +6,85 @@ import {
     sparqlToQuadsSync,
     turtleToQuadsSync,
 } from '@noeldemartin/solid-utils/helpers/rdf';
-import { JSError, arrayRemove, pull, stringMatchAll } from '@noeldemartin/utils';
+import { stringMatchAll } from '@noeldemartin/utils';
 import type { Quad, Quad_Object } from '@rdfjs/types';
 
-let patternsRegExpsIndex: Record<string, RegExp> = {};
+type Aliases = Record<string, string>;
+
+interface ScopedQuad {
+    scope: string;
+    quad: Quad;
+}
+
+interface PatternQuad extends ScopedQuad {
+    count: number;
+    candidates: { quad: Quad; aliases: Aliases }[];
+}
+
+type PairingChanges = [Quad, PatternQuad | undefined][];
+
+interface PatternChoice {
+    extensions: Generator<Aliases, void, undefined>;
+    extension: Aliases;
+    changes: PairingChanges;
+}
+
+interface MatchingState {
+    aliases: Aliases;
+    owners: Map<Quad, PatternQuad>;
+    options: Map<PatternQuad, Quad[]>;
+    choices: PatternChoice[];
+}
+
+interface PatternRegExp {
+    regexp: RegExp;
+    aliases: string[];
+}
+
 const builtInPatterns: Record<string, string> = {
     '%uuid%': '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}',
 };
 
-class ExpectedQuadAssertionError extends JSError {
-    constructor(public readonly expectedQuad: Quad) {
-        super(`Couldn't find the following triple: ${quadToTurtle(expectedQuad)}`);
+function pushTo<T>(map: Map<string, T[]>, key: string, value: T): void {
+    const values = map.get(key);
+
+    if (!values) {
+        map.set(key, [value]);
+
+        return;
     }
-}
 
-function assertExpectedQuadsExist(expectedQuads: Quad[], actualQuads: Quad[]): void {
-    for (const expectedQuad of expectedQuads) {
-        const matchingQuad = actualQuads.find((actualQuad) => quadEquals(expectedQuad, actualQuad));
-
-        if (!matchingQuad) throw new ExpectedQuadAssertionError(expectedQuad);
-
-        arrayRemove(actualQuads, matchingQuad);
-    }
+    values.push(value);
 }
 
 function containsPatterns(value: string): boolean {
-    return /\[\[(.*\]\[)?([^\]]+)\]\]/.test(value);
+    return /\[\[([^\]]*\]\[)?([^\]]+)\]\]/.test(value);
 }
 
-function createPatternRegexp(expected: string): RegExp {
-    const patternAliases = [];
-    const patternMatches = stringMatchAll<4, 1 | 2>(expected, /\[\[((.*?)\]\[)?([^\]]+)\]\]/g);
+function containsAliases(value: string): boolean {
+    return /\[\[[^\]]+\]\[[^\]]+\]\]/.test(value);
+}
+
+function quadContainsPatterns(quad: Quad): boolean {
+    return [quad.subject, quad.predicate, quad.object].some((term) => containsPatterns(term.value));
+}
+
+function quadContainsAliases(quad: Quad): boolean {
+    return [quad.subject, quad.predicate, quad.object].some((term) => containsAliases(term.value));
+}
+
+function createPatternRegexp(expected: string): PatternRegExp {
+    const aliases: string[] = [];
+    const patternMatches = stringMatchAll<4, 1 | 2>(expected, /\[\[(([^\]]*)\]\[)?([^\]]+)\]\]/g);
     const patterns: string[] = [];
     let expectedRegExp = expected;
 
     for (const patternMatch of patternMatches) {
-        patternMatch[2] && patternAliases.push(patternMatch[2]);
+        const alias = patternMatch[2];
+        const pattern = builtInPatterns[patternMatch[3]] ?? patternMatch[3];
 
-        patterns.push(patternMatch[3]);
+        alias && aliases.push(alias);
+        patterns.push(alias ? `(?<alias${aliases.length - 1}>${pattern})` : pattern);
 
         expectedRegExp = expectedRegExp.replace(patternMatch[0], `%PATTERN${patterns.length - 1}%`);
     }
@@ -51,43 +92,333 @@ function createPatternRegexp(expected: string): RegExp {
     expectedRegExp = expectedRegExp.replace(/[-[\]{}()*+?.,\\^$|#\s]/g, '\\$&');
 
     for (const [patternIndex, pattern] of Object.entries(patterns)) {
-        expectedRegExp = expectedRegExp.replace(`%PATTERN${patternIndex}%`, builtInPatterns[pattern] ?? pattern);
+        expectedRegExp = expectedRegExp.replace(`%PATTERN${patternIndex}%`, pattern);
     }
 
-    return new RegExp(expectedRegExp);
+    return { regexp: new RegExp(expectedRegExp), aliases };
 }
 
-function quadValueEquals(expected: string, actual: string): boolean {
-    return containsPatterns(expected)
-        ? (patternsRegExpsIndex[expected] ??= createPatternRegexp(expected)).test(actual)
-        : expected === actual;
+function objectType(object: Quad_Object): string {
+    return object.termType === 'Literal' ? `Literal ${object.datatype.value}` : object.termType;
 }
 
-function quadObjectEquals(expected: Quad_Object, actual: Quad_Object): boolean {
-    if (expected.termType !== actual.termType) return false;
+function objectValue(object: Quad_Object): string {
+    if (object.termType !== 'Literal' || object.datatype.value !== 'http://www.w3.org/2001/XMLSchema#dateTime')
+        return object.value;
 
-    if (expected.termType === 'Literal' && actual.termType === 'Literal') {
-        if (expected.datatype.value !== actual.datatype.value) return false;
+    const time = new Date(object.value).getTime();
 
-        if (!containsPatterns(expected.value))
-            return expected.datatype.value === 'http://www.w3.org/2001/XMLSchema#dateTime'
-                ? new Date(expected.value).getTime() === new Date(actual.value).getTime()
-                : expected.value === actual.value;
-    }
-
-    return quadValueEquals(expected.value, actual.value);
+    return Number.isNaN(time) ? object.value : `${time}`;
 }
 
-function quadEquals(expected: Quad, actual: Quad): boolean {
-    return (
-        quadObjectEquals(expected.object, actual.object) &&
-        quadValueEquals(expected.subject.value, actual.subject.value) &&
-        quadValueEquals(expected.predicate.value, actual.predicate.value)
+function objectKey(object: Quad_Object): string {
+    return `${objectType(object)} ${objectValue(object)}`;
+}
+
+function quadKey(scope: string, quad: Quad): string {
+    return `${scope} ${quad.subject.value} ${quad.predicate.value} ${objectKey(quad.object)}`;
+}
+
+function candidatesKeys(scope: string, quad: Quad) {
+    return {
+        any: `* ${scope}`,
+        predicate: `P ${scope} ${quad.predicate.value}`,
+        subjectAndPredicate: `S ${scope} ${quad.subject.value} ${quad.predicate.value}`,
+        predicateAndObject: `O ${scope} ${quad.predicate.value} ${objectKey(quad.object)}`,
+    };
+}
+
+function candidatesKey(scope: string, quad: Quad): string {
+    const keys = candidatesKeys(scope, quad);
+    const [isSubjectFixed, isPredicateFixed, isObjectFixed] = [quad.subject, quad.predicate, quad.object].map(
+        (term) => !containsPatterns(term.value),
     );
+
+    if (!isPredicateFixed) return keys.any;
+    if (isSubjectFixed) return keys.subjectAndPredicate;
+    if (isObjectFixed) return keys.predicateAndObject;
+
+    return keys.predicate;
 }
 
-function resetPatterns(): void {
-    patternsRegExpsIndex = {};
+function createAliases(): Aliases {
+    return Object.create(null);
+}
+
+function removeAliases(aliases: Aliases, extension: Aliases): void {
+    for (const alias of Object.keys(extension)) delete aliases[alias];
+}
+
+function patternQuadMatcher(expected: Quad, regExps: Record<string, PatternRegExp>): (actual: Quad) => Aliases | null {
+    const objectHasPatterns = containsPatterns(expected.object.value);
+    const expectedObject = objectHasPatterns ? objectType(expected.object) : objectKey(expected.object);
+    const terms = (['subject', 'predicate', 'object'] as const)
+        .filter((term) => term !== 'object' || objectHasPatterns)
+        .map((term) => {
+            const value = expected[term].value;
+            const pattern = containsPatterns(value) ? (regExps[value] ??= createPatternRegexp(value)) : null;
+
+            return { term, value, pattern };
+        });
+
+    return (actual) => {
+        if (expectedObject !== (objectHasPatterns ? objectType(actual.object) : objectKey(actual.object))) return null;
+
+        const aliases = createAliases();
+
+        for (const { term, value, pattern } of terms) {
+            const actualValue = actual[term].value;
+
+            if (!pattern) {
+                if (value !== actualValue) return null;
+
+                continue;
+            }
+
+            const match = pattern.regexp.exec(actualValue);
+
+            if (!match) return null;
+
+            for (const [index, alias] of pattern.aliases.entries()) {
+                const aliasValue = match.groups?.[`alias${index}`] ?? '';
+
+                if ((aliases[alias] ??= aliasValue) !== aliasValue) return null;
+            }
+        }
+
+        return aliases;
+    };
+}
+
+function* aliasesExtensions(
+    pattern: PatternQuad,
+    aliases: Aliases,
+    owners: Map<Quad, PatternQuad>,
+): Generator<Aliases, void, undefined> {
+    if (!quadContainsAliases(pattern.quad)) {
+        yield createAliases();
+
+        return;
+    }
+
+    const extensions = new Set<string>();
+
+    for (const free of [true, false]) {
+        candidates: for (const candidate of pattern.candidates) {
+            if (owners.has(candidate.quad) === free) continue;
+
+            const extension = createAliases();
+
+            for (const [alias, value] of Object.entries(candidate.aliases)) {
+                if (aliases[alias] === undefined) extension[alias] = value;
+                else if (aliases[alias] !== value) continue candidates;
+            }
+
+            const key = JSON.stringify(extension);
+
+            if (extensions.has(key)) continue;
+
+            extensions.add(key);
+
+            yield extension;
+        }
+    }
+}
+
+function pairThroughAugmentingPath(
+    pattern: PatternQuad,
+    owners: Map<Quad, PatternQuad>,
+    options: Map<PatternQuad, Quad[]>,
+    changes: PairingChanges,
+): boolean {
+    const reachedFrom = new Map<Quad, PatternQuad>();
+    const releases = new Map<PatternQuad, Quad>();
+    const queue = [pattern];
+
+    for (const current of queue) {
+        for (const quad of options.get(current) ?? []) {
+            if (reachedFrom.has(quad)) continue;
+
+            reachedFrom.set(quad, current);
+
+            const owner = owners.get(quad);
+
+            if (!owner) {
+                let freed: Quad | undefined = quad;
+
+                while (freed) {
+                    const taker = reachedFrom.get(freed) as PatternQuad;
+
+                    changes.push([freed, owners.get(freed)]);
+                    owners.set(freed, taker);
+                    freed = taker === pattern ? undefined : releases.get(taker);
+                }
+
+                return true;
+            }
+
+            if (owner === pattern || releases.has(owner)) continue;
+
+            releases.set(owner, quad);
+            queue.push(owner);
+        }
+    }
+
+    return false;
+}
+
+function unpairPatternQuads(changes: PairingChanges, owners: Map<Quad, PatternQuad>): void {
+    for (const [quad, owner] of changes.toReversed()) {
+        owner ? owners.set(quad, owner) : owners.delete(quad);
+    }
+}
+
+function pairPatternQuads(
+    pattern: PatternQuad,
+    aliases: Aliases,
+    owners: Map<Quad, PatternQuad>,
+    options: Map<PatternQuad, Quad[]>,
+): PairingChanges | null {
+    const changes: PairingChanges = [];
+    const patternOptions = pattern.candidates
+        .filter((candidate) => {
+            for (const alias in candidate.aliases) if (aliases[alias] !== candidate.aliases[alias]) return false;
+
+            return true;
+        })
+        .map((candidate) => candidate.quad);
+    let paired = 0;
+
+    options.set(pattern, patternOptions);
+
+    for (const quad of patternOptions) {
+        if (paired === pattern.count) break;
+        if (owners.has(quad)) continue;
+
+        changes.push([quad, undefined]);
+        owners.set(quad, pattern);
+        paired++;
+    }
+
+    for (; paired < pattern.count; paired++) {
+        if (pairThroughAugmentingPath(pattern, owners, options, changes)) continue;
+
+        unpairPatternQuads(changes, owners);
+
+        return null;
+    }
+
+    return changes;
+}
+
+function choosePatternExtension(pattern: PatternQuad, choice: PatternChoice, state: MatchingState): boolean {
+    for (let next = choice.extensions.next(); !next.done; next = choice.extensions.next()) {
+        const extension = next.value;
+
+        Object.assign(state.aliases, extension);
+
+        const changes = pairPatternQuads(pattern, state.aliases, state.owners, state.options);
+
+        if (changes) {
+            choice.extension = extension;
+            choice.changes = changes;
+            state.choices.push(choice);
+
+            return true;
+        }
+
+        removeAliases(state.aliases, extension);
+    }
+
+    return false;
+}
+
+function matchPatternQuads(patterns: PatternQuad[]): PatternQuad | null {
+    const state: MatchingState = {
+        aliases: createAliases(),
+        owners: new Map(),
+        options: new Map(),
+        choices: [],
+    };
+    const { aliases, owners, choices } = state;
+    let failure: PatternQuad | null = null;
+    let failureDepth = -1;
+
+    while (choices.length < patterns.length) {
+        const pattern = patterns[choices.length] as PatternQuad;
+        const extensions = aliasesExtensions(pattern, aliases, owners);
+
+        if (choosePatternExtension(pattern, { extensions, extension: createAliases(), changes: [] }, state)) continue;
+
+        if (choices.length > failureDepth) {
+            failure = pattern;
+            failureDepth = choices.length;
+        }
+
+        let backtracked = false;
+
+        while (!backtracked) {
+            const choice = choices.pop();
+
+            if (!choice) return failure;
+
+            unpairPatternQuads(choice.changes, owners);
+
+            removeAliases(aliases, choice.extension);
+
+            backtracked = choosePatternExtension(patterns[choices.length] as PatternQuad, choice, state);
+        }
+    }
+
+    return null;
+}
+
+function matchQuads(expected: Record<string, Quad[]>, actual: Record<string, Quad[]>): ScopedQuad | null {
+    const regExps: Record<string, PatternRegExp> = {};
+    const actualQuads = new Map<string, ScopedQuad[]>();
+    const expectedPatterns = new Map<string, ScopedQuad[]>();
+
+    for (const [scope, quads] of Object.entries(actual)) {
+        for (const quad of quads) pushTo(actualQuads, quadKey(scope, quad), { scope, quad });
+    }
+
+    for (const [scope, quads] of Object.entries(expected)) {
+        for (const quad of quads) {
+            if (quadContainsPatterns(quad)) {
+                pushTo(expectedPatterns, quadKey(scope, quad), { scope, quad });
+
+                continue;
+            }
+
+            if (!actualQuads.get(quadKey(scope, quad))?.pop()) return { scope, quad };
+        }
+    }
+
+    const candidatesIndex = new Map<string, Quad[]>();
+
+    for (const { scope, quad } of [...actualQuads.values()].flat()) {
+        for (const key of Object.values(candidatesKeys(scope, quad))) pushTo(candidatesIndex, key, quad);
+    }
+
+    const patterns: PatternQuad[] = [];
+
+    for (const identicalQuads of expectedPatterns.values()) {
+        const { scope, quad } = identicalQuads[0] as ScopedQuad;
+        const matchPatternQuad = patternQuadMatcher(quad, regExps);
+        const candidates = (candidatesIndex.get(candidatesKey(scope, quad)) ?? []).flatMap((candidate) => {
+            const aliases = matchPatternQuad(candidate);
+
+            return aliases ? [{ quad: candidate, aliases }] : [];
+        });
+
+        if (candidates.length < identicalQuads.length) return { scope, quad };
+
+        patterns.push({ scope, quad, count: identicalQuads.length, candidates });
+    }
+
+    patterns.sort((a, b) => a.candidates.length - b.candidates.length);
+
+    return matchPatternQuads(patterns);
 }
 
 export interface EqualityResult {
@@ -99,8 +430,6 @@ export interface EqualityResult {
 
 export async function jsonldEquals(expected: JsonLD, actual: JsonLD): Promise<EqualityResult> {
     // TODO catch parsing errors and improve message.
-    resetPatterns();
-
     const expectedQuads = await jsonldToQuads(expected);
     const actualQuads = await jsonldToQuads(actual);
     const expectedTurtle = quadsToTurtle(expectedQuads);
@@ -115,56 +444,42 @@ export async function jsonldEquals(expected: JsonLD, actual: JsonLD): Promise<Eq
     if (expectedQuads.length !== actualQuads.length)
         return result(false, `Expected ${expectedQuads.length} triples, found ${actualQuads.length}.`);
 
-    try {
-        assertExpectedQuadsExist(expectedQuads, actualQuads);
-    } catch (error) {
-        if (!(error instanceof ExpectedQuadAssertionError)) throw error;
+    const failure = matchQuads({ jsonld: expectedQuads }, { jsonld: actualQuads });
 
-        return result(false, error.message);
-    }
+    if (failure) return result(false, `Couldn't find the following triple: ${quadToTurtle(failure.quad)}`);
 
     return result(true, 'jsonld matches');
 }
 
 export function sparqlEquals(expected: string, actual: string): EqualityResult {
     // TODO catch parsing errors and improve message.
-    resetPatterns();
-
     const expectedOperations = sparqlToQuadsSync(expected, { normalizeBlankNodes: true });
     const actualOperations = sparqlToQuadsSync(actual, { normalizeBlankNodes: true });
     const result = (success: boolean, message: string) => ({ success, message, expected, actual });
 
-    for (const operation of Object.keys(expectedOperations)) {
-        if (!(operation in actualOperations)) return result(false, `Couldn't find expected ${operation} operation.`);
+    for (const [operation, expectedQuads] of Object.entries(expectedOperations)) {
+        const actualQuads = actualOperations[operation];
 
-        const expectedQuads = pull(expectedOperations, operation);
-        const actualQuads = pull(actualOperations, operation);
+        if (!actualQuads) return result(false, `Couldn't find expected ${operation} operation.`);
 
         if (expectedQuads.length !== actualQuads.length)
             return result(false, `Expected ${expectedQuads.length} ${operation} triples, found ${actualQuads.length}.`);
-
-        try {
-            assertExpectedQuadsExist(expectedQuads, actualQuads);
-        } catch (error) {
-            if (!(error instanceof ExpectedQuadAssertionError)) throw error;
-
-            return result(
-                false,
-                `Couldn't find the following ${operation} triple: ${quadToTurtle(error.expectedQuad)}`,
-            );
-        }
     }
 
-    const unexpectedOperation = Object.keys(actualOperations)[0] ?? null;
+    const unexpectedOperation = Object.keys(actualOperations).find((operation) => !(operation in expectedOperations));
+
     if (unexpectedOperation) return result(false, `Did not expect to find ${unexpectedOperation} triples.`);
+
+    const failure = matchQuads(expectedOperations, actualOperations);
+
+    if (failure)
+        return result(false, `Couldn't find the following ${failure.scope} triple: ${quadToTurtle(failure.quad)}`);
 
     return result(true, 'sparql matches');
 }
 
 export function turtleEquals(expected: string, actual: string): EqualityResult {
     // TODO catch parsing errors and improve message.
-    resetPatterns();
-
     const expectedQuads = turtleToQuadsSync(expected, { normalizeBlankNodes: true });
     const actualQuads = turtleToQuadsSync(actual, { normalizeBlankNodes: true });
     const result = (success: boolean, message: string) => ({ success, message, expected, actual });
@@ -172,13 +487,9 @@ export function turtleEquals(expected: string, actual: string): EqualityResult {
     if (expectedQuads.length !== actualQuads.length)
         return result(false, `Expected ${expectedQuads.length} triples, found ${actualQuads.length}.`);
 
-    try {
-        assertExpectedQuadsExist(expectedQuads, actualQuads);
-    } catch (error) {
-        if (!(error instanceof ExpectedQuadAssertionError)) throw error;
+    const failure = matchQuads({ turtle: expectedQuads }, { turtle: actualQuads });
 
-        return result(false, error.message);
-    }
+    if (failure) return result(false, `Couldn't find the following triple: ${quadToTurtle(failure.quad)}`);
 
     return result(true, 'turtle matches');
 }
