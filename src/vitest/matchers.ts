@@ -29,6 +29,14 @@ function formatResult(result: EqualityResult, options: FormatResultOptions) {
     return { pass, message };
 }
 
+function safeNormalize(normalize: (document: string) => string, document: string): string {
+    try {
+        return normalize(document);
+    } catch {
+        return document;
+    }
+}
+
 // oxlint-disable-next-line typescript/no-explicit-any
 export type SolidMatcher = (this: MatcherState, received: any, ...expected: any[]) => MatcherResult;
 
@@ -53,8 +61,8 @@ export default defineMatchers({
         return formatResult(result, {
             state: this,
             hint: 'toEqualSparql',
-            expected: normalizeSparql(expected),
-            received: normalizeSparql(received),
+            expected: safeNormalize(normalizeSparql, expected),
+            received: safeNormalize(normalizeSparql, received),
         });
     },
     toEqualTurtle(received, expected: string) {
@@ -63,8 +71,8 @@ export default defineMatchers({
         return formatResult(result, {
             state: this,
             hint: 'toEqualTurtle',
-            expected: normalizeTurtle(expected),
-            received: normalizeTurtle(received),
+            expected: safeNormalize(normalizeTurtle, expected),
+            received: safeNormalize(normalizeTurtle, received),
         });
     },
 });

@@ -1,3 +1,4 @@
+import MalformedSolidDocumentError from '@noeldemartin/solid-utils/errors/MalformedSolidDocument';
 import type { JsonLD } from '@noeldemartin/solid-utils/helpers/jsonld';
 import {
     jsonldToQuads,
@@ -22,6 +23,7 @@ interface PatternQuad extends ScopedQuad {
 }
 
 type PairingChanges = [Quad, PatternQuad | undefined][];
+type Parsed<T> = { value: T } | { error: string };
 
 interface PatternChoice {
     extensions: Generator<Aliases, void, undefined>;
@@ -421,6 +423,43 @@ function matchQuads(expected: Record<string, Quad[]>, actual: Record<string, Qua
     return matchPatternQuads(patterns);
 }
 
+function parsingErrorDetails(error: unknown): string {
+    if (error instanceof MalformedSolidDocumentError) return error.malformationDetails;
+    if (error instanceof Error) return error.message;
+
+    return String(error);
+}
+
+function parse<T>(operation: () => T): Parsed<T> {
+    try {
+        return { value: operation() };
+    } catch (error) {
+        return { error: parsingErrorDetails(error) };
+    }
+}
+
+async function parseAsync<T>(operation: () => Promise<T>): Promise<Parsed<T>> {
+    try {
+        return { value: await operation() };
+    } catch (error) {
+        return { error: parsingErrorDetails(error) };
+    }
+}
+
+function parsingFailure(
+    format: string,
+    expected: Parsed<unknown>,
+    actual: Parsed<unknown>,
+    documents: { expected: string; actual: string },
+): EqualityResult {
+    const errors = [
+        'error' in expected && `Couldn't parse expected ${format}: ${expected.error}`,
+        'error' in actual && `Couldn't parse actual ${format}: ${actual.error}`,
+    ].filter(Boolean);
+
+    return { success: false, message: errors.join('\n'), ...documents };
+}
+
 export interface EqualityResult {
     success: boolean;
     message: string;
@@ -429,9 +468,18 @@ export interface EqualityResult {
 }
 
 export async function jsonldEquals(expected: JsonLD, actual: JsonLD): Promise<EqualityResult> {
-    // TODO catch parsing errors and improve message.
-    const expectedQuads = await jsonldToQuads(expected);
-    const actualQuads = await jsonldToQuads(actual);
+    const expectedParsed = await parseAsync(() => jsonldToQuads(expected));
+    const actualParsed = await parseAsync(() => jsonldToQuads(actual));
+
+    if ('error' in expectedParsed || 'error' in actualParsed) {
+        return parsingFailure('JSON-LD', expectedParsed, actualParsed, {
+            expected: JSON.stringify(expected, null, 2),
+            actual: JSON.stringify(actual, null, 2),
+        });
+    }
+
+    const expectedQuads = expectedParsed.value;
+    const actualQuads = actualParsed.value;
     const expectedTurtle = quadsToTurtle(expectedQuads);
     const actualTurtle = quadsToTurtle(actualQuads);
     const result = (success: boolean, message: string) => ({
@@ -452,9 +500,14 @@ export async function jsonldEquals(expected: JsonLD, actual: JsonLD): Promise<Eq
 }
 
 export function sparqlEquals(expected: string, actual: string): EqualityResult {
-    // TODO catch parsing errors and improve message.
-    const expectedOperations = sparqlToQuadsSync(expected, { normalizeBlankNodes: true });
-    const actualOperations = sparqlToQuadsSync(actual, { normalizeBlankNodes: true });
+    const expectedParsed = parse(() => sparqlToQuadsSync(expected, { normalizeBlankNodes: true }));
+    const actualParsed = parse(() => sparqlToQuadsSync(actual, { normalizeBlankNodes: true }));
+
+    if ('error' in expectedParsed || 'error' in actualParsed)
+        return parsingFailure('SPARQL', expectedParsed, actualParsed, { expected, actual });
+
+    const expectedOperations = expectedParsed.value;
+    const actualOperations = actualParsed.value;
     const result = (success: boolean, message: string) => ({ success, message, expected, actual });
 
     for (const [operation, expectedQuads] of Object.entries(expectedOperations)) {
@@ -479,9 +532,14 @@ export function sparqlEquals(expected: string, actual: string): EqualityResult {
 }
 
 export function turtleEquals(expected: string, actual: string): EqualityResult {
-    // TODO catch parsing errors and improve message.
-    const expectedQuads = turtleToQuadsSync(expected, { normalizeBlankNodes: true });
-    const actualQuads = turtleToQuadsSync(actual, { normalizeBlankNodes: true });
+    const expectedParsed = parse(() => turtleToQuadsSync(expected, { normalizeBlankNodes: true }));
+    const actualParsed = parse(() => turtleToQuadsSync(actual, { normalizeBlankNodes: true }));
+
+    if ('error' in expectedParsed || 'error' in actualParsed)
+        return parsingFailure('Turtle', expectedParsed, actualParsed, { expected, actual });
+
+    const expectedQuads = expectedParsed.value;
+    const actualQuads = actualParsed.value;
     const result = (success: boolean, message: string) => ({ success, message, expected, actual });
 
     if (expectedQuads.length !== actualQuads.length)

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vite-plus/test';
 
-import { sparqlEquals, turtleEquals } from './helpers';
+import { jsonldEquals, sparqlEquals, turtleEquals } from './helpers';
 
 describe('Testing helpers', () => {
     it('Compares sparql', () => {
@@ -503,5 +503,45 @@ describe('Testing helpers', () => {
 
         // Assert
         expect(result.success).toBe(true);
+    });
+
+    it('Reports malformed Turtle', () => {
+        // Arrange
+        const expected = '<#me> a <http://xmlns.com/foaf/0.1/Person> .';
+        const actual = '<#me> a <http://xmlns.com/foaf/0.1/Person>';
+
+        // Act
+        const result = turtleEquals(expected, actual);
+
+        // Assert
+        expect(result.success).toBe(false);
+        expect(result.message).toMatch(/^Couldn't parse actual Turtle: /);
+        expect(result.message).not.toContain('expected');
+    });
+
+    it('Reports malformed sparql', () => {
+        // Arrange
+        const expected = 'INSERT DATA { <#me> a foaf:Person . }';
+        const actual = 'INSERT DATA { <#me> a <http://xmlns.com/foaf/0.1/Person> . }';
+
+        // Act
+        const result = sparqlEquals(expected, actual);
+
+        // Assert
+        expect(result.success).toBe(false);
+        expect(result.message).toMatch(/^Couldn't parse expected SPARQL: .*foaf/);
+    });
+
+    it('Reports malformed JSON-LD', async () => {
+        // Arrange
+        const expected = { '@context': { foaf: 42 }, '@id': '#me' };
+        const actual = { '@id': '#me', '@type': 'http://xmlns.com/foaf/0.1/Person' };
+
+        // Act
+        const result = await jsonldEquals(expected, actual);
+
+        // Assert
+        expect(result.success).toBe(false);
+        expect(result.message).toMatch(/^Couldn't parse expected JSON-LD: /);
     });
 });
