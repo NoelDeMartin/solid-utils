@@ -9,9 +9,13 @@ export interface SubjectParts {
 }
 
 function getContainerPath(parts: UrlParts): string | null {
-    if (!parts.path || !parts.path.startsWith('/')) return null;
+    if (!parts.path || !parts.path.startsWith('/')) {
+        return null;
+    }
 
-    if (parts.path.match(/^\/[^/]*$/)) return '/';
+    if (parts.path.match(/^\/[^/]*$/)) {
+        return '/';
+    }
 
     return `/${arr(parts.path.split('/')).filter().slice(0, -1).join('/')}/`.replace('//', '/');
 }
@@ -25,14 +29,26 @@ function getContainerUrl(parts: UrlParts): string | null {
 }
 
 function __mintJsonLDIdentifiers(jsonld: JsonLD): void {
-    if (!('@type' in jsonld) || '@value' in jsonld) return;
+    if (!('@type' in jsonld) || '@value' in jsonld) {
+        return;
+    }
 
     jsonld['@id'] = jsonld['@id'] ?? uuid();
 
     for (const propertyValue of Object.values(jsonld)) {
-        if (isObject(propertyValue)) __mintJsonLDIdentifiers(propertyValue);
+        if (isObject(propertyValue)) {
+            __mintJsonLDIdentifiers(propertyValue);
+        }
 
-        if (isArray(propertyValue)) propertyValue.forEach((value) => isObject(value) && __mintJsonLDIdentifiers(value));
+        if (!isArray(propertyValue)) {
+            continue;
+        }
+
+        for (const value of propertyValue) {
+            if (isObject(value)) {
+                __mintJsonLDIdentifiers(value);
+            }
+        }
     }
 }
 

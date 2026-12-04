@@ -52,7 +52,9 @@ function normalizeBlankNodes(quads: Quad[]): Quad[] {
             };
 
             for (const [termName, termValue] of Object.entries(terms)) {
-                if (termValue.termType !== 'BlankNode' || termValue.value !== originalId) continue;
+                if (termValue.termType !== 'BlankNode' || termValue.value !== originalId) {
+                    continue;
+                }
 
                 terms[termName] = new N3BlankNode(normalizedId) as Term;
             }
