@@ -102,7 +102,9 @@ describe('Authentication helpers', () => {
             webId,
             name: 'Alice',
             shallow: false,
-            cloakedDocumentUrls: [],
+            unauthorizedDocumentUrls: [],
+            unreadableDocumentUrls: [],
+            missingDocumentUrls: [],
             oidcIssuerUrl: 'https://solidcommunity.net',
             preferencesFileUrl: 'https://alice.solidcommunity.net/settings/prefs.ttl',
             storageUrls: ['https://alice.solidcommunity.net/'],
@@ -149,7 +151,9 @@ describe('Authentication helpers', () => {
         expect(profile).toEqual({
             webId,
             shallow: false,
-            cloakedDocumentUrls: ['https://storage.inrupt.com/storage-hash/extendedProfile'],
+            unauthorizedDocumentUrls: ['https://storage.inrupt.com/storage-hash/extendedProfile'],
+            unreadableDocumentUrls: [],
+            missingDocumentUrls: [],
             oidcIssuerUrl: 'https://login.inrupt.com',
             storageUrls: ['https://storage.inrupt.com/storage-hash/'],
             publicTypeIndexUrls: [],
@@ -211,7 +215,9 @@ describe('Authentication helpers', () => {
             webId,
             name: 'Alice',
             shallow: false,
-            cloakedDocumentUrls: [],
+            unauthorizedDocumentUrls: [],
+            unreadableDocumentUrls: [],
+            missingDocumentUrls: [],
             oidcIssuerUrl: 'https://login.inrupt.com',
             storageUrls: ['https://storage.inrupt.com/storage-hash/'],
             publicTypeIndexUrls: [],
@@ -259,7 +265,9 @@ describe('Authentication helpers', () => {
         expect(profile).toEqual({
             webId,
             shallow: false,
-            cloakedDocumentUrls: [],
+            unauthorizedDocumentUrls: [],
+            unreadableDocumentUrls: [],
+            missingDocumentUrls: [],
             oidcIssuerUrl: 'https://idp.use.id/',
             storageUrls: ['https://pods.use.id/storage-hash/'],
             publicTypeIndexUrls: [],
@@ -304,7 +312,9 @@ describe('Authentication helpers', () => {
             webId,
             name: 'Alice',
             shallow: false,
-            cloakedDocumentUrls: [],
+            unauthorizedDocumentUrls: [],
+            unreadableDocumentUrls: [],
+            missingDocumentUrls: [],
             storageUrls: ['https://alice.solidcommunity.net/'],
             publicTypeIndexUrls: [],
             privateTypeIndexUrls: [],
@@ -349,7 +359,7 @@ describe('Authentication helpers', () => {
         expect(FakeServer.getRequests()).toHaveLength(3);
         expect(profile.preferencesFileUrl).toEqual('https://pod.example.com/settings/prefs.ttl');
         expect(profile.privateTypeIndexUrls).toEqual(['https://pod.example.com/settings/privateTypeIndex.ttl']);
-        expect(profile.cloakedDocumentUrls).toEqual([]);
+        expect(profile.unauthorizedDocumentUrls).toEqual([]);
     });
 
     it('reads private profiles linked from the preferences file', async () => {
@@ -465,7 +475,7 @@ describe('Authentication helpers', () => {
         expect(profile.writablePrivateProfileUrl).toEqual('https://pod.example.com/settings/privateProfile');
     });
 
-    it('reads profiles with cloaked preferences files', async () => {
+    it('reads profiles with unauthorized preferences files', async () => {
         // Arrange
         const webId = 'https://pod.example.com/profile/card#me';
 
@@ -479,10 +489,10 @@ describe('Authentication helpers', () => {
         expect(FakeServer.getRequests()).toHaveLength(2);
         expect(profile.preferencesFileUrl).toEqual('https://pod.example.com/settings/prefs.ttl');
         expect(profile.privateTypeIndexUrls).toEqual([]);
-        expect(profile.cloakedDocumentUrls).toEqual(['https://pod.example.com/settings/prefs.ttl']);
+        expect(profile.unauthorizedDocumentUrls).toEqual(['https://pod.example.com/settings/prefs.ttl']);
     });
 
-    it('reads profiles with cloaked extended profiles', async () => {
+    it('reads profiles with unauthorized extended profiles', async () => {
         // Arrange
         const webId = 'https://pod.example.com/profile/card#me';
 
@@ -506,7 +516,7 @@ describe('Authentication helpers', () => {
         // Assert
         expect(FakeServer.getRequests()).toHaveLength(3);
         expect(profile.privateTypeIndexUrls).toEqual(['https://pod.example.com/settings/privateTypeIndex.ttl']);
-        expect(profile.cloakedDocumentUrls).toEqual(['https://pod.example.com/profile/extended']);
+        expect(profile.unauthorizedDocumentUrls).toEqual(['https://pod.example.com/profile/extended']);
     });
 
     it('reads profiles with multiple type indexes', async () => {
@@ -570,7 +580,9 @@ describe('Authentication helpers', () => {
         expect(profile).toEqual({
             webId,
             shallow: true,
-            cloakedDocumentUrls: [],
+            unauthorizedDocumentUrls: [],
+            unreadableDocumentUrls: [],
+            missingDocumentUrls: [],
             oidcIssuerUrl: 'https://idp.example.com',
             preferencesFileUrl: 'https://pod.example.com/settings/prefs.ttl',
             storageUrls: ['https://pod.example.com/'],
@@ -820,9 +832,31 @@ describe('Authentication helpers', () => {
 
         // Assert
         // oxlint-disable-next-line no-console
-        expect(console.warn).toHaveBeenCalledTimes(3);
+        expect(console.warn).toHaveBeenCalledTimes(2);
         expect(profile.name).toEqual('Alice');
-        expect(profile.cloakedDocumentUrls).toEqual([]);
+        expect(profile.unauthorizedDocumentUrls).toEqual([]);
+        expect(profile.unreadableDocumentUrls).toEqual(['https://alice.example.com/', 'https://offline.example.com/']);
+        expect(profile.missingDocumentUrls).toEqual(['https://pod.example.com/missing']);
+    });
+
+    it('reads profiles with unavailable linked documents', async () => {
+        // Arrange
+        const webId = 'https://pod.example.com/profile/card#me';
+
+        respondWithProfile(
+            webId,
+            `<#me> rdfs:seeAlso </profile/extended>, <https://ministry.example.com/profiles/alice> .`,
+        );
+        FakeServer.respondOnce('https://pod.example.com/profile/extended', 404);
+        FakeServer.respondOnce('https://ministry.example.com/profiles/alice', 503);
+
+        // Act
+        const profile = await fetchLoginUserProfile(webId, { fetch: FakeServer.fetch, required: true });
+
+        // Assert
+        expect(profile.unauthorizedDocumentUrls).toEqual([]);
+        expect(profile.unreadableDocumentUrls).toEqual(['https://ministry.example.com/profiles/alice']);
+        expect(profile.missingDocumentUrls).toEqual(['https://pod.example.com/profile/extended']);
     });
 
     it('only uses profile documents as writable profiles', async () => {

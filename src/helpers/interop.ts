@@ -1,4 +1,4 @@
-import CloakedPreferencesFile from '@noeldemartin/solid-utils/errors/CloakedPreferencesFile';
+import UnauthorizedPreferencesFile from '@noeldemartin/solid-utils/errors/UnauthorizedPreferencesFile';
 import type { CompleteSolidUserProfile } from '@noeldemartin/solid-utils/helpers/authentication';
 import { createSolidDocument, solidDocumentExists, updateSolidDocument } from '@noeldemartin/solid-utils/helpers/io';
 import type { FetchOptions } from '@noeldemartin/solid-utils/helpers/io';
@@ -44,14 +44,14 @@ export async function findOrCreatePreferencesFile(
         throw new Error("Can't create preferences file without a writable profile document");
     }
 
-    const cloakedDocumentUrl = user.cloakedDocumentUrls.find((url) =>
+    const unauthorizedDocumentUrl = user.unauthorizedDocumentUrls.find((url) =>
         user.storageUrls.some((storageUrl) => url.startsWith(storageUrl)),
     );
 
-    if (cloakedDocumentUrl) {
-        throw new CloakedPreferencesFile(
-            cloakedDocumentUrl,
-            `Can't create preferences file because the document at ${cloakedDocumentUrl} ` +
+    if (unauthorizedDocumentUrl) {
+        throw new UnauthorizedPreferencesFile(
+            unauthorizedDocumentUrl,
+            `Can't create preferences file because the document at ${unauthorizedDocumentUrl} ` +
                 'could not be read (it may already link one)',
         );
     }

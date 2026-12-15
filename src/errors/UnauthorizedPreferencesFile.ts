@@ -1,6 +1,6 @@
 import { JSError } from '@noeldemartin/utils';
 
-export default class CloakedPreferencesFile extends JSError {
+export default class UnauthorizedPreferencesFile extends JSError {
     public readonly url: string;
 
     constructor(url: string, message: string) {

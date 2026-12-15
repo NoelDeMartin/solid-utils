@@ -11,13 +11,14 @@ import {
     urlRoute,
 } from '@noeldemartin/utils';
 
+import NotFound from '../errors/NotFound';
 import Unauthorized from '../errors/Unauthorized';
 import type SolidDocument from '../models/SolidDocument';
 import SolidStore from '../models/SolidStore';
 import { fetchSolidDocument } from './io';
 import type { FetchOptions, FetchSolidDocumentOptions } from './io';
 
-type ProfileDocument = SolidDocument | 'unauthorized' | 'failed';
+type ProfileDocument = SolidDocument | 'unauthorized' | 'missing' | 'failed';
 
 interface ProfileDocumentLinks {
     linkedUrls: string[];
@@ -72,6 +73,10 @@ async function fetchProfileDocument(url: string, options?: FetchSolidDocumentOpt
     } catch (error) {
         if (error instanceof Unauthorized) {
             return 'unauthorized';
+        }
+
+        if (error instanceof NotFound) {
+            return 'missing';
         }
 
         // oxlint-disable-next-line no-console
@@ -136,9 +141,12 @@ function mergeProfileDocuments(documents: Record<string, ProfileDocument>): Soli
     return store;
 }
 
-function getCloakedDocumentUrls(documents: Record<string, ProfileDocument>): string[] {
+function getDocumentUrls(
+    documents: Record<string, ProfileDocument>,
+    state: Exclude<ProfileDocument, SolidDocument>,
+): string[] {
     return Object.entries(documents)
-        .filter(([_, document]) => document === 'unauthorized')
+        .filter(([_, document]) => document === state)
         .map(([url]) => url);
 }
 
@@ -184,7 +192,9 @@ async function fetchExtendedUserProfile(
     options?: FetchSolidDocumentOptions,
 ): Promise<{
     store: SolidStore;
-    cloakedDocumentUrls: string[];
+    unauthorizedDocumentUrls: string[];
+    unreadableDocumentUrls: string[];
+    missingDocumentUrls: string[];
     writableProfileUrl: string | null;
     writablePrivateProfileUrl: string | null;
     preferencesFileUrl?: string;
@@ -195,7 +205,9 @@ async function fetchExtendedUserProfile(
     return {
         store: mergeProfileDocuments(crawled.documents),
         preferencesFileUrl: crawled.preferencesFileUrls[0],
-        cloakedDocumentUrls: getCloakedDocumentUrls(crawled.documents),
+        unauthorizedDocumentUrls: getDocumentUrls(crawled.documents, 'unauthorized'),
+        unreadableDocumentUrls: getDocumentUrls(crawled.documents, 'failed'),
+        missingDocumentUrls: getDocumentUrls(crawled.documents, 'missing'),
         writableProfileUrl: findWritableProfileUrl(webIdDocument, crawled, privateDocumentUrls),
         writablePrivateProfileUrl: findWritablePrivateProfileUrl(crawled, privateDocumentUrls),
     };
@@ -218,8 +230,15 @@ async function fetchUserProfile(webId: string, options: FetchUserProfileOptions 
         throw new Error(`${webId} is not a valid webId.`);
     }
 
-    const { store, writableProfileUrl, writablePrivateProfileUrl, cloakedDocumentUrls, preferencesFileUrl } =
-        await fetchExtendedUserProfile(webId, document, shallow ? 0 : (options.maxDepth ?? 3), requestOptions);
+    const {
+        store,
+        writableProfileUrl,
+        writablePrivateProfileUrl,
+        unauthorizedDocumentUrls,
+        unreadableDocumentUrls,
+        missingDocumentUrls,
+        preferencesFileUrl,
+    } = await fetchExtendedUserProfile(webId, document, shallow ? 0 : (options.maxDepth ?? 3), requestOptions);
     const storageUrls = store
         .statements(webId, 'pim:storage')
         .map((storage) => urlResolve(documentUrl, storage.object.value));
@@ -237,7 +256,9 @@ async function fetchUserProfile(webId: string, options: FetchUserProfileOptions 
     return {
         webId,
         shallow,
-        cloakedDocumentUrls,
+        unauthorizedDocumentUrls,
+        unreadableDocumentUrls,
+        missingDocumentUrls,
         writableProfileUrl,
         writablePrivateProfileUrl,
         storageUrls: arrayUnique(storageUrls),
@@ -275,7 +296,9 @@ export interface SolidUserProfileBase {
     webId: string;
     writableProfileUrl?: Nullable<string>;
     writablePrivateProfileUrl?: Nullable<string>;
-    cloakedDocumentUrls: string[];
+    unauthorizedDocumentUrls: string[];
+    unreadableDocumentUrls: string[];
+    missingDocumentUrls: string[];
     name?: string;
     avatarUrl?: string;
     oidcIssuerUrl?: string;

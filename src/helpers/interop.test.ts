@@ -1,4 +1,4 @@
-import CloakedPreferencesFile from '@noeldemartin/solid-utils/errors/CloakedPreferencesFile';
+import UnauthorizedPreferencesFile from '@noeldemartin/solid-utils/errors/UnauthorizedPreferencesFile';
 import type { CompleteSolidUserProfile } from '@noeldemartin/solid-utils/helpers/authentication';
 import { installVitestSolidMatchers } from '@noeldemartin/solid-utils/vitest';
 import { FakeResponse, FakeServer } from '@noeldemartin/testing';
@@ -18,7 +18,9 @@ describe('Interop helpers', () => {
             storageUrls: [storageUrl],
             writableProfileUrl: profileUrl,
             writablePrivateProfileUrl: null,
-            cloakedDocumentUrls: [],
+            unauthorizedDocumentUrls: [],
+            unreadableDocumentUrls: [],
+            missingDocumentUrls: [],
             publicTypeIndexUrls: [],
             privateTypeIndexUrls: [],
             ...attributes,
@@ -86,25 +88,25 @@ describe('Interop helpers', () => {
         expect(FakeServer.getRequest('PUT', url)).not.toBeNull();
     });
 
-    it('fails creating preferences files when profile documents in the POD are cloaked', async () => {
+    it('fails creating preferences files when profile documents in the POD are unauthorized', async () => {
         // Arrange
-        const profile = user({ cloakedDocumentUrls: [`${storageUrl}profile/extended`] });
+        const profile = user({ unauthorizedDocumentUrls: [`${storageUrl}profile/extended`] });
 
         // Act
         const promisedUrl = findOrCreatePreferencesFile(profile, { fetch: FakeServer.fetch });
 
         // Assert
-        await expect(promisedUrl).rejects.toBeInstanceOf(CloakedPreferencesFile);
+        await expect(promisedUrl).rejects.toBeInstanceOf(UnauthorizedPreferencesFile);
         await expect(promisedUrl).rejects.toThrow(
             `Can't create preferences file because the document at ${storageUrl}profile/extended could not be read`,
         );
         expect(FakeServer.getRequests()).toHaveLength(0);
     });
 
-    it('creates preferences files when cloaked documents are outside the POD', async () => {
+    it('creates preferences files when unauthorized documents are outside the POD', async () => {
         // Arrange
         const preferencesFileUrl = `${storageUrl}settings/preferences`;
-        const profile = user({ cloakedDocumentUrls: ['https://bob.example.com/profile/card'] });
+        const profile = user({ unauthorizedDocumentUrls: ['https://bob.example.com/profile/card'] });
 
         respondTo('PUT', preferencesFileUrl, FakeResponse.created());
         respondTo('PATCH', profileUrl);
