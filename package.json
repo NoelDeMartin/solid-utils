@@ -38,9 +38,9 @@
     "dependencies": {
         "@noeldemartin/utils": "next",
         "@rdfjs/types": "^2.0.1",
-        "jsonld": "^8.3.3",
-        "md5": "^2.3.0",
-        "n3": "^1.24.2"
+        "jsonld": "^9.0.0",
+        "n3": "^1.24.2",
+        "rdf-canonize": "^5.0.0"
     },
     "devDependencies": {
         "@arethetypeswrong/core": "^0.18.5",
@@ -50,7 +50,6 @@
         "@tsconfig/node26": "^26.0.1",
         "@types/chai": "^5.2.0",
         "@types/jsonld": "^1.5.15",
-        "@types/md5": "^2.3.5",
         "@types/n3": "^1.26.4",
         "@types/node": "^26.6.3",
         "publint": "^0.3.24",

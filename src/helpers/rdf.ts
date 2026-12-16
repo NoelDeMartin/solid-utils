@@ -4,11 +4,10 @@ import MalformedSolidDocumentError, {
 import { isJsonLDGraph } from '@noeldemartin/solid-utils/helpers/jsonld';
 import type { JsonLD, JsonLDContext, JsonLDGraph, JsonLDResource } from '@noeldemartin/solid-utils/helpers/jsonld';
 import { patchJsonLDQuads } from '@noeldemartin/solid-utils/helpers/patch-quads';
-import { arr, arrayFilter, arrayReplace, objectWithoutEmpty, stringMatchAll, tap } from '@noeldemartin/utils';
+import { arr, arrayFilter, arrayReplace, md5, objectWithoutEmpty, stringMatchAll, tap } from '@noeldemartin/utils';
 import type { Quad } from '@rdfjs/types';
 import jsonld from 'jsonld';
 import type { JsonLdDocument } from 'jsonld';
-import md5 from 'md5';
 import { BlankNode as N3BlankNode, Quad as N3Quad, Parser, Writer } from 'n3';
 import type { Term } from 'n3';
 
