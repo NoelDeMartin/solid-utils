@@ -2,7 +2,7 @@ import MalformedSolidDocumentError, {
     SolidDocumentFormat,
 } from '@noeldemartin/solid-utils/errors/MalformedSolidDocument';
 import { isJsonLDGraph } from '@noeldemartin/solid-utils/helpers/jsonld';
-import type { JsonLD, JsonLDGraph, JsonLDResource } from '@noeldemartin/solid-utils/helpers/jsonld';
+import type { JsonLD, JsonLDContext, JsonLDGraph, JsonLDResource } from '@noeldemartin/solid-utils/helpers/jsonld';
 import { patchJsonLDQuads } from '@noeldemartin/solid-utils/helpers/patch-quads';
 import { arr, arrayFilter, arrayReplace, objectWithoutEmpty, stringMatchAll, tap } from '@noeldemartin/utils';
 import type { Quad } from '@rdfjs/types';
@@ -75,6 +75,19 @@ function normalizeQuads(quads: Quad[]): string {
         .map((quad) => '    ' + quadToTurtle(quad))
         .sort()
         .join('\n');
+}
+
+function withGraphContext(resource: JsonLDResource, graphContext: JsonLDContext | undefined): JsonLDResource {
+    if (graphContext === undefined) {
+        return resource;
+    }
+
+    const resourceContext = resource['@context'];
+
+    return {
+        ...resource,
+        '@context': resourceContext === undefined ? graphContext : [graphContext, resourceContext].flat(),
+    };
 }
 
 function preprocessSubjects(json: JsonLD): void {
@@ -173,7 +186,9 @@ export function turtleToQuadsSync(turtle: string, options: Partial<ParsingOption
 
 export async function jsonldToQuads(json: JsonLD, baseIRI?: string): Promise<Quad[]> {
     if (isJsonLDGraph(json)) {
-        const graphQuads = await Promise.all(json['@graph'].map((resource) => jsonldToQuads(resource, baseIRI)));
+        const graphQuads = await Promise.all(
+            json['@graph'].map((resource) => jsonldToQuads(withGraphContext(resource, json['@context']), baseIRI)),
+        );
 
         return graphQuads.flat();
     }

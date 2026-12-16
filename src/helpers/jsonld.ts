@@ -12,15 +12,18 @@ export interface FormatJsonLDOptions {
     context?: Record<string, unknown>;
 }
 
+export type JsonLDContextDefinition = Record<string, unknown> | string | null;
+export type JsonLDContext = JsonLDContextDefinition | JsonLDContextDefinition[];
+
 export type JsonLD = Partial<{
-    '@context': Record<string, unknown> | string;
+    '@context': JsonLDContext;
     '@id': string;
     '@type': null | string | string[];
 }> & { [k: string]: unknown };
 
 export type JsonLDResource = Omit<JsonLD, '@id'> & { '@id': string };
 export type JsonLDGraph = {
-    '@context'?: Record<string, unknown>;
+    '@context'?: JsonLDContext;
     '@graph': JsonLDResource[];
 };
 

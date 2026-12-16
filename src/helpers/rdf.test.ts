@@ -41,6 +41,114 @@ describe('RDF', () => {
         ).toBe(true);
     });
 
+    it('parses jsonld graphs with their context', async () => {
+        // Arrange
+        const jsonld = {
+            '@context': {
+                '@vocab': 'https://schema.org/',
+                foaf: 'http://xmlns.com/foaf/0.1/',
+                'foaf:primaryTopic': { '@type': '@id' },
+            },
+            '@graph': [
+                {
+                    '@id': 'https://example.com/movies/spirited-away',
+                    'foaf:primaryTopic': 'https://example.com/movies/spirited-away#it',
+                },
+                { '@id': 'https://example.com/movies/spirited-away#it', '@type': 'Movie', name: 'Spirited Away' },
+            ],
+        };
+
+        // Act
+        const quads = await jsonldToQuads(jsonld);
+
+        // Assert
+        expect(quads.map((quad) => [quad.subject.value, quad.predicate.value, quad.object.value])).toEqual([
+            [
+                'https://example.com/movies/spirited-away',
+                'http://xmlns.com/foaf/0.1/primaryTopic',
+                'https://example.com/movies/spirited-away#it',
+            ],
+            [
+                'https://example.com/movies/spirited-away#it',
+                'http://www.w3.org/1999/02/22-rdf-syntax-ns#type',
+                'https://schema.org/Movie',
+            ],
+            ['https://example.com/movies/spirited-away#it', 'https://schema.org/name', 'Spirited Away'],
+        ]);
+    });
+
+    it('parses jsonld graph resources with contexts of their own', async () => {
+        // Arrange
+        const jsonld = {
+            '@context': { '@vocab': 'https://schema.org/' },
+            '@graph': [
+                {
+                    '@context': { foaf: 'http://xmlns.com/foaf/0.1/' },
+                    '@id': 'https://example.com/directors/miyazaki',
+                    '@type': 'Person',
+                    'foaf:name': 'Hayao Miyazaki',
+                },
+            ],
+        };
+
+        // Act
+        const quads = await jsonldToQuads(jsonld);
+
+        // Assert
+        expect(quads.map((quad) => [quad.predicate.value, quad.object.value])).toEqual([
+            ['http://www.w3.org/1999/02/22-rdf-syntax-ns#type', 'https://schema.org/Person'],
+            ['http://xmlns.com/foaf/0.1/name', 'Hayao Miyazaki'],
+        ]);
+    });
+
+    it('parses jsonld graphs with a list of contexts', async () => {
+        // Arrange
+        const jsonld = {
+            '@context': [{ '@vocab': 'https://schema.org/' }, { foaf: 'http://xmlns.com/foaf/0.1/' }],
+            '@graph': [
+                {
+                    '@context': { 'foaf:knows': { '@type': '@id' } },
+                    '@id': 'https://example.com/directors/miyazaki',
+                    name: 'Hayao Miyazaki',
+                    'foaf:knows': 'https://example.com/directors/takahata',
+                },
+            ],
+        };
+
+        // Act
+        const quads = await jsonldToQuads(jsonld);
+
+        // Assert
+        expect(quads).toHaveLength(2);
+        expect(quads.map((quad) => [quad.predicate.value, quad.object.termType, quad.object.value])).toEqual(
+            expect.arrayContaining([
+                ['https://schema.org/name', 'Literal', 'Hayao Miyazaki'],
+                ['http://xmlns.com/foaf/0.1/knows', 'NamedNode', 'https://example.com/directors/takahata'],
+            ]),
+        );
+    });
+
+    it('parses jsonld graph resources that drop the graph context', async () => {
+        // Arrange
+        const jsonld = {
+            '@context': { '@vocab': 'https://schema.org/' },
+            '@graph': [
+                {
+                    '@context': null,
+                    '@id': 'https://example.com/directors/miyazaki',
+                    name: 'Hayao Miyazaki',
+                    'http://xmlns.com/foaf/0.1/name': 'Hayao Miyazaki',
+                },
+            ],
+        };
+
+        // Act
+        const quads = await jsonldToQuads(jsonld);
+
+        // Assert
+        expect(quads.map((quad) => quad.predicate.value)).toEqual(['http://xmlns.com/foaf/0.1/name']);
+    });
+
     it('parses jsonld', async () => {
         // Arrange
         const jsonld = {
