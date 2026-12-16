@@ -2,6 +2,7 @@ import { RDFLiteral, RDFNamedNode, RDFQuad } from '@noeldemartin/solid-utils/rdf
 import { describe, expect, it } from 'vite-plus/test';
 
 import { canonicalNQuads, rdfHash } from './hash';
+import type { HashAlgorithm } from './hash';
 import { turtleToQuadsSync } from './rdf';
 
 describe('Hash helpers', () => {
@@ -21,13 +22,13 @@ describe('Hash helpers', () => {
         `);
 
         // Act
-        const hash = rdfHash(statements);
+        const hash = rdfHash(statements, { algorithm: 'md5' });
 
         // Assert
         expect(hash).toBe('ef09d2579d26149f275b04f2de98ee35');
     });
 
-    it('hashes with other hash functions, including asynchronous ones', async () => {
+    it('hashes with SHA-256', async () => {
         // Arrange
         const statements = turtleToQuadsSync(`
             @prefix ntf: <https://notifications.invalid/ns/v1#> .
@@ -45,10 +46,36 @@ describe('Hash helpers', () => {
         `);
 
         // Act
-        const hash = await rdfHash(statements, { hash: sha256 });
+        const hash = await rdfHash(statements, { algorithm: 'sha256' });
 
         // Assert
         expect(hash).toBe('6a0489fb5a5354eac92993ba5dc57c4f7d4158866df492f6426df765338c5c2b');
+    });
+
+    it('hashes with other hash functions', () => {
+        // Arrange
+        const statements = turtleToQuadsSync('<https://example.com/alice> <http://xmlns.com/foaf/0.1/name> "Alice" .');
+
+        // Act
+        const hash = rdfHash(statements, { algorithm: (text) => `hash of ${text}` });
+
+        // Assert
+        expect(hash).toBe('hash of <https://example.com/alice> <http://xmlns.com/foaf/0.1/name> "Alice" .\n');
+    });
+
+    it('hashes with algorithms chosen at runtime', async () => {
+        // Arrange
+        const statements = turtleToQuadsSync('<https://example.com/alice> <http://xmlns.com/foaf/0.1/name> "Alice" .');
+        const algorithms: HashAlgorithm[] = ['md5', 'sha256'];
+
+        // Act
+        const hashes = await Promise.all(algorithms.map(async (algorithm) => rdfHash(statements, { algorithm })));
+
+        // Assert
+        expect(hashes).toEqual([
+            rdfHash(statements, { algorithm: 'md5' }),
+            await rdfHash(statements, { algorithm: 'sha256' }),
+        ]);
     });
 
     it('serializes statements in canonical form, sorted and without duplicates', () => {
@@ -82,7 +109,7 @@ describe('Hash helpers', () => {
 
         // Act
         const codePointOrder = canonicalNQuads(statements);
-        const codeUnitOrder = canonicalNQuads(statements, { sortOrder: 'code-unit' });
+        const codeUnitOrder = canonicalNQuads(statements, { sorting: 'code-unit' });
 
         // Assert
         expect(codePointOrder).toBe(
@@ -97,7 +124,9 @@ describe('Hash helpers', () => {
                 '<https://example.org/recipes/ramen#it> <https://schema.org/recipeIngredient> "～ Noodles" .\n',
             ].join(''),
         );
-        expect(rdfHash(statements)).not.toBe(rdfHash(statements, { sortOrder: 'code-unit' }));
+        expect(rdfHash(statements, { algorithm: 'md5' })).not.toBe(
+            rdfHash(statements, { algorithm: 'md5', sorting: 'code-unit' }),
+        );
     });
 
     it('removes duplicate statements in code unit order too', () => {
@@ -111,7 +140,7 @@ describe('Hash helpers', () => {
         ];
 
         // Act
-        const canonical = canonicalNQuads(statements, { sortOrder: 'code-unit' });
+        const canonical = canonicalNQuads(statements, { sorting: 'code-unit' });
 
         // Assert
         expect(canonical).toBe(
@@ -121,10 +150,4 @@ describe('Hash helpers', () => {
             ].join(''),
         );
     });
-
-    async function sha256(text: string): Promise<string> {
-        const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
-
-        return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, '0')).join('');
-    }
 });

@@ -8,6 +8,12 @@ function hasBlankNode(statement: Quad): boolean {
     return [statement.subject, statement.object, statement.graph].some((term) => term.termType === 'BlankNode');
 }
 
+async function sha256(text: string): Promise<string> {
+    const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
+
+    return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
+}
+
 function compareCodeUnits(a: string, b: string): number {
     return a < b ? -1 : a > b ? 1 : 0;
 }
@@ -34,10 +40,15 @@ function compareCodePoints(a: string, b: string): number {
 }
 
 export type HashFunction<T extends string | Promise<string> = string> = (text: string) => T;
+export type HashAlgorithm = 'md5' | 'sha256';
 export type SortOrder = 'code-point' | 'code-unit';
 
 export interface RDFHashOptions<T extends string | Promise<string> = string> {
-    hash?: HashFunction<T>;
+    /**
+     * How to digest the canonical statements: `md5` (synchronous), `sha256` (asynchronous, with the Web Crypto API),
+     * or any other hash function.
+     */
+    algorithm: HashAlgorithm | HashFunction<T>;
 
     /**
      * Controls how statements are sorted.
@@ -46,29 +57,44 @@ export interface RDFHashOptions<T extends string | Promise<string> = string> {
      * - `code-unit`: by UTF-16 code unit, as rdf-canonize does. This isn't spec compliant, but may be necessary for
      *   backwards compatibility.
      */
-    sortOrder?: SortOrder;
+    sorting?: SortOrder;
 }
 
-export function rdfHash<T extends string | Promise<string>>(
-    statements: readonly Quad[],
-    options: RDFHashOptions<T> & { hash: HashFunction<T> },
-): T;
-export function rdfHash(statements: readonly Quad[], options?: Pick<RDFHashOptions, 'sortOrder'>): string;
+export function rdfHash(statements: readonly Quad[], options: RDFHashOptions & { algorithm: 'md5' }): string;
 export function rdfHash(
     statements: readonly Quad[],
-    options: RDFHashOptions<string | Promise<string>> = {},
+    options: RDFHashOptions & { algorithm: 'sha256' },
+): Promise<string>;
+export function rdfHash<T extends string | Promise<string>>(
+    statements: readonly Quad[],
+    options: RDFHashOptions<T> & { algorithm: HashFunction<T> },
+): T;
+export function rdfHash(
+    statements: readonly Quad[],
+    options: RDFHashOptions & { algorithm: HashAlgorithm },
+): string | Promise<string>;
+export function rdfHash(
+    statements: readonly Quad[],
+    options: RDFHashOptions<string | Promise<string>>,
 ): string | Promise<string> {
-    const hash = options.hash ?? md5;
+    const canonical = canonicalNQuads(statements, options);
 
-    return hash(canonicalNQuads(statements, options));
+    switch (options.algorithm) {
+        case 'md5':
+            return md5(canonical);
+        case 'sha256':
+            return sha256(canonical);
+        default:
+            return options.algorithm(canonical);
+    }
 }
 
-export function canonicalNQuads(statements: readonly Quad[], options: Pick<RDFHashOptions, 'sortOrder'> = {}): string {
+export function canonicalNQuads(statements: readonly Quad[], options: Pick<RDFHashOptions, 'sorting'> = {}): string {
     if (statements.some(hasBlankNode)) {
         throw new Error("Canonicalizing statements with blank nodes isn't supported yet");
     }
 
     const lines = [...new Set(statements.map((statement) => rdfCanonize.NQuads.serializeQuad(statement)))];
 
-    return lines.sort(options.sortOrder === 'code-unit' ? compareCodeUnits : compareCodePoints).join('');
+    return lines.sort(options.sorting === 'code-unit' ? compareCodeUnits : compareCodePoints).join('');
 }
