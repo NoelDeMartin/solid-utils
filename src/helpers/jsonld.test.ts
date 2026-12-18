@@ -1,9 +1,17 @@
+import jsonld from 'jsonld';
+import type { JsonLdDocument } from 'jsonld';
 import { describe, expect, it } from 'vite-plus/test';
 
-import { formatJsonLD } from './jsonld';
+import { frameJsonLD } from './jsonld';
 
 describe('JsonLD helpers', () => {
-    it('formats graphs', async () => {
+    const reverseRelationContext = {
+        '@vocab': 'https://example.org/',
+        children: { '@reverse': 'parent' },
+        wards: { '@reverse': 'guardian' },
+    };
+
+    it('frames a movie with its reviews, watch action, lists, and metadata', async () => {
         // Arrange
         const graph = {
             '@graph': [
@@ -67,7 +75,7 @@ describe('JsonLD helpers', () => {
             ],
         };
 
-        const compacted = {
+        const expectedMovie = {
             '@context': {
                 '@vocab': 'https://schema.org/',
                 crdt: 'https://vocab.noeldemartin.com/crdt/',
@@ -121,11 +129,85 @@ describe('JsonLD helpers', () => {
         };
 
         // Act
-        const formatted = await formatJsonLD(graph, {
-            resourceId: 'https://alice.pod.com/movies/spirited-away#it',
+        const framed = await frameJsonLD(graph, {
+            '@id': expectedMovie['@id'],
+            '@context': expectedMovie['@context'],
+            watchAction: {},
+            itemLists: {},
+            metadata: {},
         });
 
         // Assert
-        expect(formatted).toEqual(compacted);
+        expect(framed).toMatchObject(expectedMovie);
+    });
+
+    it('round-trips nested and distinct reverse relations supplied by the caller', async () => {
+        // Arrange
+        const root = { '@id': 'urn:root' };
+        const child = { '@id': '_:child' };
+        const graph = {
+            '@context': reverseRelationContext,
+            '@graph': [
+                { ...root, name: 'Root' },
+                { ...child, '@type': 'Child', name: 'A', parent: root },
+                { '@type': 'Child', name: 'B', guardian: root },
+                { '@type': 'Child', name: 'C', parent: child },
+            ],
+        };
+
+        // Act
+        const framed = await frameJsonLD(graph, {
+            '@id': root['@id'],
+            '@context': reverseRelationContext,
+            children: { children: {} },
+            wards: {},
+        });
+
+        // Assert
+        expect(framed).toMatchObject({
+            ...root,
+            name: 'Root',
+            children: { name: 'A', children: { name: 'C' } },
+            wards: { name: 'B' },
+        });
+        expect(await jsonld.canonize(framed as JsonLdDocument)).toEqual(await jsonld.canonize(graph));
+    });
+
+    it('exposes both reverse terms when a child has two links to the root', async () => {
+        // Arrange
+        const root = { '@id': 'urn:root' };
+        const child = { '@id': 'urn:child' };
+        const graph = {
+            '@context': reverseRelationContext,
+            '@graph': [
+                { ...root, name: 'Root' },
+                { ...child, name: 'Shared', parent: root, guardian: root },
+            ],
+        };
+
+        // Act
+        const framed = await frameJsonLD(graph, {
+            '@id': root['@id'],
+            '@context': reverseRelationContext,
+            children: {},
+            wards: {},
+        });
+
+        // Assert
+        expect(framed).toMatchObject({ children: child, wards: child });
+    });
+
+    it('frames the requested root with the default vocabulary', async () => {
+        const result = await frameJsonLD(
+            {
+                '@graph': [
+                    { '@id': 'urn:other', 'https://schema.org/name': 'Other' },
+                    { '@id': 'urn:root', 'https://schema.org/name': 'Root' },
+                ],
+            },
+            { '@id': 'urn:root' },
+        );
+
+        expect(result).toMatchObject({ '@id': 'urn:root', name: 'Root' });
     });
 });
