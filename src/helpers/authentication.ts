@@ -8,7 +8,6 @@ import {
     urlParentDirectory,
     urlResolve,
     urlRoot,
-    urlRoute,
 } from '@noeldemartin/utils';
 
 import NotFound from '../errors/NotFound';
@@ -166,15 +165,17 @@ function findWritableProfileUrl(
     privateDocumentUrls: string[],
 ): string | null {
     if (webIdDocument.isUserWritable()) {
-        return webIdDocument.url;
+        return webIdDocument.responseUrl;
     }
 
     const isPublicProfile = (url: string) => crawled.profileDocumentUrls.has(url) && !privateDocumentUrls.includes(url);
 
-    return (
-        Object.keys(crawled.documents).find((url) => isPublicProfile(url) && isUserWritable(crawled.documents[url])) ??
-        null
+    const fallbackUrl = Object.keys(crawled.documents).find(
+        (url) => isPublicProfile(url) && isUserWritable(crawled.documents[url]),
     );
+    const fallback = fallbackUrl ? crawled.documents[fallbackUrl] : undefined;
+
+    return isLoaded(fallback) ? fallback.responseUrl : null;
 }
 
 function isWritablePersonalProfile(document: ProfileDocument | undefined): boolean {
@@ -182,7 +183,10 @@ function isWritablePersonalProfile(document: ProfileDocument | undefined): boole
 }
 
 function findWritablePrivateProfileUrl(crawled: CrawledProfileDocuments, privateDocumentUrls: string[]): string | null {
-    return privateDocumentUrls.find((url) => isWritablePersonalProfile(crawled.documents[url])) ?? null;
+    const url = privateDocumentUrls.find((url) => isWritablePersonalProfile(crawled.documents[url]));
+    const document = url ? crawled.documents[url] : undefined;
+
+    return isLoaded(document) ? document.responseUrl : null;
 }
 
 async function fetchExtendedUserProfile(
@@ -223,7 +227,7 @@ async function fetchUserProfile(webId: string, options: FetchUserProfileOptions 
         cache: 'no-store',
     };
 
-    const documentUrl = urlRoute(webId);
+    const documentUrl = urlClean(webId, { fragment: false });
     const document = await fetchSolidDocument(documentUrl, requestOptions);
 
     if (!document.isPersonalProfile() && !document.contains(webId, 'solid:oidcIssuer')) {
@@ -256,6 +260,7 @@ async function fetchUserProfile(webId: string, options: FetchUserProfileOptions 
     return {
         webId,
         shallow,
+        primaryProfileUrl: document.responseUrl,
         unauthorizedDocumentUrls,
         unreadableDocumentUrls,
         missingDocumentUrls,
@@ -294,6 +299,7 @@ async function discoverStorageUrl(
 
 export interface SolidUserProfileBase {
     webId: string;
+    primaryProfileUrl?: string;
     writableProfileUrl?: Nullable<string>;
     writablePrivateProfileUrl?: Nullable<string>;
     unauthorizedDocumentUrls: string[];

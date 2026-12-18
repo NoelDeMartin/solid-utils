@@ -8,6 +8,17 @@ import RDFQuad from '@noeldemartin/solid-utils/rdf/RDFQuad';
 import SparqlUpdate from '@noeldemartin/solid-utils/rdf/SparqlUpdate';
 import { uuid } from '@noeldemartin/utils';
 
+const webIdProfileLinkSpecs = {
+    'pim:preferencesFile': 'https://solid.github.io/webid-profile/#private-preferences',
+    'solid:publicTypeIndex': 'https://solid.github.io/type-indexes/#supplying-missing-type-index-documents',
+} satisfies Record<WebIdProfileLinkPredicate, string>;
+
+export type WebIdProfileLinkPredicate = 'pim:preferencesFile' | 'solid:publicTypeIndex';
+
+export interface WebIdProfileLinkOptions extends FetchOptions {
+    allowExtendedProfile?: boolean;
+}
+
 export async function mintSettingsDocumentUrl(
     user: CompleteSolidUserProfile,
     name: string,
@@ -32,9 +43,46 @@ export async function linkFromDocument(
     await updateSolidDocument(documentUrl, update, options);
 }
 
+export function prepareWebIdProfileLink(
+    { webId, primaryProfileUrl, writableProfileUrl }: CompleteSolidUserProfile,
+    predicate: WebIdProfileLinkPredicate,
+    options: WebIdProfileLinkOptions = {},
+): (url: string) => Promise<void> {
+    if (!writableProfileUrl) {
+        throw new Error(`Can't write ${predicate} without a writable profile document`);
+    }
+
+    const usesExtendedProfile = !!primaryProfileUrl && writableProfileUrl !== primaryProfileUrl;
+
+    if (options.allowExtendedProfile === false) {
+        if (!primaryProfileUrl) {
+            throw new Error(`Can't write ${predicate} in strict mode because the primary WebID profile URL is unknown`);
+        }
+
+        if (usesExtendedProfile) {
+            throw new Error(
+                `Can't write ${predicate} because the primary WebID profile at ${primaryProfileUrl} is not writable`,
+            );
+        }
+    }
+
+    return async (url) => {
+        await linkFromDocument(writableProfileUrl, webId, predicate, url, options);
+
+        if (usesExtendedProfile) {
+            // oxlint-disable-next-line no-console
+            console.warn(
+                `Wrote ${predicate} to the extended profile at ${writableProfileUrl} because the primary WebID profile ` +
+                    `at ${primaryProfileUrl} is not writable. This behavior is not spec-compliant, so other clients may ` +
+                    `miss the link. See ${webIdProfileLinkSpecs[predicate]}`,
+            );
+        }
+    };
+}
+
 export async function findOrCreatePreferencesFile(
     user: CompleteSolidUserProfile,
-    options: FetchOptions = {},
+    options: WebIdProfileLinkOptions = {},
 ): Promise<string> {
     if (user.preferencesFileUrl) {
         return user.preferencesFileUrl;
@@ -56,17 +104,18 @@ export async function findOrCreatePreferencesFile(
         );
     }
 
+    const linkPreferencesFile = prepareWebIdProfileLink(user, 'pim:preferencesFile', options);
     const preferencesFileUrl = await mintSettingsDocumentUrl(user, 'preferences', options);
 
     await createSolidDocument(preferencesFileUrl, '<> a <http://www.w3.org/ns/pim/space#ConfigurationFile> .', options);
-    await linkFromDocument(user.writableProfileUrl, user.webId, 'pim:preferencesFile', preferencesFileUrl, options);
+    await linkPreferencesFile(preferencesFileUrl);
 
     return preferencesFileUrl;
 }
 
 export async function findOrCreatePrivateProfile(
     user: CompleteSolidUserProfile,
-    options: FetchOptions = {},
+    options: WebIdProfileLinkOptions = {},
 ): Promise<string> {
     if (user.writablePrivateProfileUrl) {
         return user.writablePrivateProfileUrl;

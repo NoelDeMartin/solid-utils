@@ -2,9 +2,9 @@ import UnauthorizedPreferencesFile from '@noeldemartin/solid-utils/errors/Unauth
 import type { CompleteSolidUserProfile } from '@noeldemartin/solid-utils/helpers/authentication';
 import { installVitestSolidMatchers } from '@noeldemartin/solid-utils/vitest';
 import { FakeResponse, FakeServer } from '@noeldemartin/testing';
-import { beforeAll, describe, expect, it } from 'vite-plus/test';
+import { beforeAll, describe, expect, it, vi } from 'vite-plus/test';
 
-import { findOrCreatePreferencesFile, findOrCreatePrivateProfile } from './interop';
+import { findOrCreatePreferencesFile, findOrCreatePrivateProfile, prepareWebIdProfileLink } from './interop';
 
 describe('Interop helpers', () => {
     const storageUrl = 'https://alice.example.com/';
@@ -14,6 +14,7 @@ describe('Interop helpers', () => {
     function user(attributes: Partial<CompleteSolidUserProfile> = {}): CompleteSolidUserProfile {
         return {
             webId,
+            primaryProfileUrl: profileUrl,
             shallow: false,
             storageUrls: [storageUrl],
             writableProfileUrl: profileUrl,
@@ -37,15 +38,20 @@ describe('Interop helpers', () => {
         // Arrange
         const preferencesFileUrl = `${storageUrl}settings/preferences`;
         const profile = user();
+        using warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
 
         respondTo('PUT', preferencesFileUrl, FakeResponse.created());
         respondTo('PATCH', profileUrl);
 
         // Act
-        const url = await findOrCreatePreferencesFile(profile, { fetch: FakeServer.fetch });
+        const url = await findOrCreatePreferencesFile(profile, {
+            fetch: FakeServer.fetch,
+            allowExtendedProfile: false,
+        });
 
         // Assert
         expect(url).toEqual(preferencesFileUrl);
+        expect(warn).not.toHaveBeenCalled();
 
         expect(FakeServer.getRequest('PUT', preferencesFileUrl)?.body).toEqualTurtle(`
             <> a <http://www.w3.org/ns/pim/space#ConfigurationFile> .
@@ -53,6 +59,76 @@ describe('Interop helpers', () => {
         expect(FakeServer.getRequest('PATCH', profileUrl)?.body).toEqualSparql(`
             INSERT DATA { <#me> <http://www.w3.org/ns/pim/space#preferencesFile> <${preferencesFileUrl}> . }
         `);
+    });
+
+    it('warns when a new preferences link is written to an extended profile', async () => {
+        const preferencesFileUrl = `${storageUrl}settings/preferences`;
+        const extendedProfileUrl = `${storageUrl}profile/extended`;
+        using warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+
+        respondTo('PUT', preferencesFileUrl, FakeResponse.created());
+        respondTo('PATCH', extendedProfileUrl);
+
+        const url = await findOrCreatePreferencesFile(user({ writableProfileUrl: extendedProfileUrl }), {
+            fetch: FakeServer.fetch,
+        });
+
+        expect(url).toEqual(preferencesFileUrl);
+        expect(FakeServer.getRequest('PATCH', extendedProfileUrl)?.body).toEqualSparql(`
+            INSERT DATA { <${webId}> <http://www.w3.org/ns/pim/space#preferencesFile> <${preferencesFileUrl}> . }
+        `);
+        expect(warn).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('pim:preferencesFile'));
+        expect(warn).toHaveBeenCalledWith(
+            expect.stringContaining('https://solid.github.io/webid-profile/#private-preferences'),
+        );
+    });
+
+    it('warns for a public type index link written to an extended profile', async () => {
+        const extendedProfileUrl = `${storageUrl}profile/extended`;
+        using warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+
+        respondTo('PATCH', extendedProfileUrl);
+
+        const linkTypeIndex = prepareWebIdProfileLink(
+            user({ writableProfileUrl: extendedProfileUrl }),
+            'solid:publicTypeIndex',
+            { fetch: FakeServer.fetch },
+        );
+
+        await linkTypeIndex(`${storageUrl}settings/publicIndex`);
+
+        expect(warn).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('solid:publicTypeIndex'));
+        expect(warn).toHaveBeenCalledWith(
+            expect.stringContaining('https://solid.github.io/type-indexes/#supplying-missing-type-index-documents'),
+        );
+    });
+
+    it('rejects strict preferences creation through an extended profile before making any requests', async () => {
+        const profile = user({ writableProfileUrl: `${storageUrl}profile/extended` });
+
+        await expect(
+            findOrCreatePreferencesFile(profile, { fetch: FakeServer.fetch, allowExtendedProfile: false }),
+        ).rejects.toThrow(`the primary WebID profile at ${profileUrl} is not writable`);
+        expect(FakeServer.getRequests()).toHaveLength(0);
+    });
+
+    it('allows supplied profiles without a primary URL unless strict placement is requested', async () => {
+        const profile = user({ primaryProfileUrl: undefined });
+        const options = { fetch: FakeServer.fetch };
+        using warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+
+        await expect(findOrCreatePreferencesFile(profile, { ...options, allowExtendedProfile: false })).rejects.toThrow(
+            'the primary WebID profile URL is unknown',
+        );
+        expect(FakeServer.getRequests()).toHaveLength(0);
+
+        const preferencesFileUrl = `${storageUrl}settings/preferences`;
+
+        respondTo('PUT', preferencesFileUrl, FakeResponse.created());
+        respondTo('PATCH', profileUrl);
+
+        await expect(findOrCreatePreferencesFile(profile, options)).resolves.toEqual(preferencesFileUrl);
+        expect(warn).not.toHaveBeenCalled();
     });
 
     it('finds existing preferences files', async () => {

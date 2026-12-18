@@ -43,6 +43,23 @@ describe('Authentication helpers', () => {
         vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     });
 
+    it('uses the final WebID response URL for the writable primary profile', async () => {
+        const webId = 'https://id.example.com/alice?lookup=profile';
+        const primaryProfileUrl = 'https://pod.example.com/profile/card';
+        const response = FakeResponse.success(
+            `${prefixes}\n<${webId}> solid:oidcIssuer <https://id.example.com>; pim:storage <https://pod.example.com/> .`,
+            { 'WAC-Allow': 'user="read write"' },
+        );
+
+        Object.defineProperty(response, 'url', { value: primaryProfileUrl });
+        FakeServer.respondOnce(webId, response);
+
+        const profile = await fetchLoginUserProfile(webId, { fetch: FakeServer.fetch, required: true });
+
+        expect(profile.primaryProfileUrl).toEqual(primaryProfileUrl);
+        expect(profile.writableProfileUrl).toEqual(primaryProfileUrl);
+    });
+
     it('reads NSS profiles', async () => {
         // Arrange
         const webId = 'https://alice.solidcommunity.net/profile/card#me';
@@ -102,6 +119,7 @@ describe('Authentication helpers', () => {
             webId,
             name: 'Alice',
             shallow: false,
+            primaryProfileUrl: 'https://alice.solidcommunity.net/profile/card',
             unauthorizedDocumentUrls: [],
             unreadableDocumentUrls: [],
             missingDocumentUrls: [],
@@ -150,6 +168,7 @@ describe('Authentication helpers', () => {
 
         expect(profile).toEqual({
             webId,
+            primaryProfileUrl: webId,
             shallow: false,
             unauthorizedDocumentUrls: ['https://storage.inrupt.com/storage-hash/extendedProfile'],
             unreadableDocumentUrls: [],
@@ -213,6 +232,7 @@ describe('Authentication helpers', () => {
 
         expect(profile).toEqual({
             webId,
+            primaryProfileUrl: webId,
             name: 'Alice',
             shallow: false,
             unauthorizedDocumentUrls: [],
@@ -264,6 +284,7 @@ describe('Authentication helpers', () => {
 
         expect(profile).toEqual({
             webId,
+            primaryProfileUrl: webId,
             shallow: false,
             unauthorizedDocumentUrls: [],
             unreadableDocumentUrls: [],
@@ -310,6 +331,7 @@ describe('Authentication helpers', () => {
 
         expect(profile).toEqual({
             webId,
+            primaryProfileUrl: 'https://alice.solidcommunity.net/profile/card',
             name: 'Alice',
             shallow: false,
             unauthorizedDocumentUrls: [],
@@ -579,6 +601,7 @@ describe('Authentication helpers', () => {
         expect(FakeServer.getRequests()).toHaveLength(1);
         expect(profile).toEqual({
             webId,
+            primaryProfileUrl: 'https://pod.example.com/profile/card',
             shallow: true,
             unauthorizedDocumentUrls: [],
             unreadableDocumentUrls: [],

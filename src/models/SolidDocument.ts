@@ -17,12 +17,14 @@ export type SolidDocumentPermission = (typeof SolidDocumentPermissions)[keyof ty
 export default class SolidDocument extends SolidStore {
     public readonly url: string;
     public readonly headers: Headers;
+    public readonly responseUrl: string;
 
-    public constructor(url: string, quads?: Quad[], headers?: Headers) {
+    public constructor(url: string, quads?: Quad[], headers?: Headers, responseUrl = url) {
         super(quads);
 
         this.url = url;
         this.headers = headers ?? new Headers();
+        this.responseUrl = responseUrl;
     }
 
     public isACPResource(): boolean {

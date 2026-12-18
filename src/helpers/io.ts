@@ -72,13 +72,14 @@ async function fetchSolidResource(
 async function fetchRawSolidDocument(
     url: string,
     options?: FetchSolidDocumentOptions,
-): Promise<{ body: string; headers: Headers }> {
+): Promise<{ body: string; headers: Headers; responseUrl: string }> {
     const response = await fetchSolidResource(url, options, 'text/turtle');
     const body = await response.text();
 
     return {
         body,
         headers: response.headers,
+        responseUrl: response.url || url,
     };
 }
 
@@ -234,10 +235,10 @@ export async function createSolidDocumentInContainer(
 }
 
 export async function fetchSolidDocument(url: string, options?: FetchSolidDocumentOptions): Promise<SolidDocument> {
-    const { body: data, headers } = await fetchRawSolidDocument(url, options);
+    const { body: data, headers, responseUrl } = await fetchRawSolidDocument(url, options);
     const statements = await turtleToQuads(data, { baseIRI: url });
 
-    return new SolidDocument(url, statements, headers);
+    return new SolidDocument(url, statements, headers, responseUrl);
 }
 
 export async function fetchSolidDocumentIfFound(
